@@ -230,6 +230,17 @@ fn acts(lower: &str) -> Option<String> {
         // `ip` and `switch` in full are keywords of their own.
         let completed = !["ip", "switch"].contains(word)
             && word.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
+        // `setreg`, `clearcounters`: a verb written into the word after it.
+        let runs_on = [
+            "set", "clear", "reset", "write", "delete", "kill", "flush", "poke",
+        ]
+        .into_iter()
+        .find(|v| word.starts_with(v) && !["setting", "settings"].contains(word));
+        if let Some(verb) = runs_on {
+            return Some(format!(
+                "`{word}` in a diagnose command reads as `{verb}`, which acts on the device"
+            ));
+        }
         let found = DIAGNOSE_ACTS.iter().find(|a| {
             (completed && a.starts_with(word))
                 || word
@@ -413,7 +424,7 @@ pub fn without_labelled_secrets(command: &str, text: &str) -> String {
         })
     } else {
         LABEL.get_or_init(|| {
-            Regex::new(r"(?im)(\b[\w-]*(?:passphrase|passwd|password|psk|pre[ _-]?shared[ _-]?key|secret|pmk|ptk|gtk|sk_[a-z]+|session[ _-]?key|private[ _-]?key|community)[\w-]*(?:[ \t]+\d{1,4})?[ \t]*[:=][ \t]*)[^\s,;][^\r\n]*")
+            Regex::new(r"(?im)(\b[\w-]*(?:passphrase|passwd|password|psk|pre[ _-]?shared[ _-]?key|secret|pmk|ptk|gtk|sk_[a-z]+|session[ _-]?key|private[ _-]?key|api[ _-]?key|access[ _-]?token|community)[\w-]*(?:[ \t]+\d{1,4})?[ \t]*[:=][ \t]*)[^\s,;][^\r\n]*")
                 .expect("a fixed regex")
         })
     };

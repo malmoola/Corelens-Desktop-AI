@@ -107,7 +107,8 @@ const FORTI_DIAGNOSE: &[&str] = &[
     // Prints each established SA's keys after `key=`; the gate removes
     // them (`corelens_discover::fortigate_ipsec`) before anything leaves.
     // The IKE gateway list prints each IKE SA's after `key:` and `SK_…:`,
-    // which go the same way; `get vpn ipsec tunnel …` prints none.
+    // which go the same way, as do those `get vpn ipsec tunnel details`
+    // prints after `enc:` and `auth:`.
     "diagnose vpn tunnel list",
     "diagnose vpn ike gateway list",
     "diagnose ip arp list",
@@ -354,8 +355,9 @@ fn refused_beside_debugging(lower: &str) -> Option<&'static str> {
         &[("crypto", 2), ("isakmp", 2), ("key", 1)],
         &[("crypto", 2), ("keyring", 4)],
         &[("crypto", 2), ("ikev2", 3), ("keyring", 1)],
-        &[("snmp", 4), ("community", 3)],
+        &[("snmp", 2), ("community", 3)],
         &[("snmp-server", 6), ("community", 3)],
+        &[("vtp", 2), ("password", 1)],
     ];
     let asked: Vec<&str> = lower
         .split('|')
@@ -419,6 +421,17 @@ fn names_a_secret(lower: &str) -> Option<&'static str> {
             "key",
         ];
         return (snmp || FIELDS.iter().any(|f| clause.contains(f))).then_some(GUESS);
+    }
+    // PAN-OS: an XPath may ask about a value (`[starts-with(phash,'a')]`).
+    // Only an entry's own name is asked for.
+    if words.iter().any(|w| w.starts_with("xp")) && head.contains(['[', '(']) {
+        let named = head
+            .split('[')
+            .skip(1)
+            .all(|p| p.starts_with("@name=") && !p.contains(" or ") && !p.contains(" and "));
+        if !named || head.contains('(') {
+            return Some(GUESS);
+        }
     }
     // Junos: `show configuration <path…>`.
     let is =
@@ -597,6 +610,17 @@ pub fn platform_allows(f: Family, command: &str) -> Result<(), String> {
     }
     let lower = command.trim().to_lowercase();
     let first = lower.split_whitespace().next().unwrap_or("");
+    if f == Family::FortiOs && first == "get" {
+        let w: Vec<&str> = lower.split_whitespace().skip(1).collect();
+        let is = |i: usize, word: &str| w.get(i).is_some_and(|w| word.starts_with(w));
+        // The daemons' own test menu, which stops and restarts them.
+        if is(0, "test") {
+            return Err(format!("`{}` was refused: `get test` is the daemons' test menu, whose numbers stop and restart services as `diagnose test application` does.", command.trim()));
+        }
+        if is(0, "system") && is(1, "snmp") && is(2, "community") {
+            return Err(format!("`{}` was refused: it prints community strings where nothing marks them; `show system snmp community` prints the same, and Corelens removes them from it.", command.trim()));
+        }
+    }
     let ok = match f {
         Family::FortiOs => {
             first == "get"
@@ -1022,10 +1046,13 @@ async fn run_as(
             word
         ));
     }
-    if let Some(local) = &split.local {
-        // The whole output cleaned first, so that a line holding a secret
-        // can match only on the words around the mark.
-        let clean = super::redact::gate_keeping_lines(&output, secrets);
+    // The whole output cleaned first: a filter can then match a line that
+    // holds a secret only on the words around the mark, and the rows a
+    // template reads hold no value its column no longer announces.
+    let clean = super::redact::gate_keeping_lines(&output, secrets);
+    if split.local.is_none() {
+        output = clean.join("\n");
+    } else if let Some(local) = &split.local {
         output = local.apply(clean).join("\n");
         text.push_str(&format!(
             "Sent as `{}`; `{}` applied by Corelens to the output with its secrets removed, so a filter cannot confirm a guess at one.\n",
@@ -1428,8 +1455,9 @@ mod tests {
         )
         .await
         .unwrap();
+        let said = dev.running().join("\n");
         assert!(
-            ran.text.contains(PASSWORD) && ran.text.contains(COMMUNITY),
+            said.contains(PASSWORD) && said.contains(COMMUNITY),
             "the device did say them"
         );
         // The vault holds the login's password and its enable password; the

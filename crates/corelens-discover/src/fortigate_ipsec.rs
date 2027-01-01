@@ -45,11 +45,26 @@ fn ike_key_value() -> &'static Regex {
     })
 }
 
+/// The same SAs' keys as `get vpn ipsec tunnel details` prints them, after
+/// the algorithm: `enc: aes-cb <hex>`, `auth: sha1 <hex>`. Written from
+/// Fortinet's documentation.
+fn detail_key_value() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(
+            r"(?mi)^([ \t]*(?:enc|dec|auth)[ \t]*:[ \t]*[a-z][a-z0-9_-]*[ \t]+)[0-9a-f]{16,}(?:[ -][0-9a-f]+)*",
+        )
+        .expect("a fixed regex")
+    })
+}
+
 /// The text with every SA key's hex removed. Line ends are kept, so a line
 /// number means the same before and after.
 pub fn mask_sa_keys(text: &str) -> String {
     let text =
         ike_key_value().replace_all(text, |c: &regex::Captures| format!("{}{REMOVED}", &c[1]));
+    let text =
+        detail_key_value().replace_all(&text, |c: &regex::Captures| format!("{}{REMOVED}", &c[1]));
     key_value()
         .replace_all(&text, |c: &regex::Captures| {
             let mut out = String::new();
@@ -74,7 +89,9 @@ pub fn mask_sa_keys(text: &str) -> String {
 
 /// Whether an SA key's hex is still in the text.
 pub fn holds_sa_key(text: &str) -> bool {
-    key_value().is_match(text) || ike_key_value().is_match(text)
+    key_value().is_match(text)
+        || ike_key_value().is_match(text)
+        || detail_key_value().is_match(text)
 }
 
 #[cfg(test)]
@@ -130,6 +147,16 @@ mod tests {
             mask_sa_keys(text),
             "ike 0:LAB:1: ISAKMP SA 0011/2233 key 16:<removed-by-corelens>\nike 0:LAB:1: IKE SA 0011/2233 SK_ei 32:<removed-by-corelens>\n"
         );
+    }
+
+    /// Written from Fortinet's documentation, with invented values.
+    #[test]
+    fn the_keys_of_a_tunnel_s_details_go_too() {
+        let text = "  inbound\n    spi: 0a0b0c0d\n    enc:  aes-cb  00112233445566778899aabbccddeeff\n    auth:   sha1  00112233445566778899aabbccddeeff00112233\n";
+        assert!(holds_sa_key(text));
+        let out = mask_sa_keys(text);
+        assert_eq!(out, "  inbound\n    spi: 0a0b0c0d\n    enc:  aes-cb  <removed-by-corelens>\n    auth:   sha1  <removed-by-corelens>\n");
+        assert!(!holds_sa_key(&out));
     }
 
     #[test]

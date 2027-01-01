@@ -261,7 +261,7 @@ fn shapes() -> &'static [Regex] {
             r(r#"(?i)[?&](?:key|api_?key|api-key|access_token|token|password|passwd|pwd|secret|client_secret|sig|signature|auth)=(?P<v>[^&\s"'<>#]+)"#),
             r(r#"(?i)\b[a-z][a-z0-9+.-]*://[^/\s:@"']+:(?P<v>[^@\s/"']+)@"#),
             // A secret's field in JSON.
-            r(r#"(?i)"(?:password|passwd|secret|api_?key|token|access_?token|refresh_?token|client_?secret|psk|private_?key|pre_?shared_?key|passphrase|auth_?password|priv_?password)"\s*:\s*"(?P<v>[^"]*)""#),
+            r(r#"(?i)"[\w .-]*(?:password|passwd|passphrase|passkey|secret|api[_-]?key|token|psk|private[_-]?key|shared[_-]?key|auth[_-]?key|key[_-]?string|community)[\w .-]*"\s*:\s*"(?P<v>(?:[^"\\]|\\.)*)""#),
         ]
     })
 }
@@ -276,7 +276,12 @@ fn replace_shapes(text: &str, mark: &dyn Fn(&str, &str) -> String) -> String {
                 let whole = c.get(0).expect("the match");
                 let v = c.name("v").unwrap_or(whole);
                 let value = v.as_str();
-                if value.is_empty() || value.starts_with(MARK) || value.starts_with('<') {
+                // A community of routes (`65000:100`) is no secret.
+                let routes = value.contains(':')
+                    && value
+                        .chars()
+                        .all(|c| c.is_ascii_digit() || c == ':' || c == ' ');
+                if value.is_empty() || value.starts_with(MARK) || value.starts_with('<') || routes {
                     return whole.as_str().to_string();
                 }
                 format!(
@@ -827,13 +832,21 @@ pub fn gate_keeping_lines(text: &str, secrets: &Secrets) -> Vec<String> {
         .collect()
 }
 
+/// A vault secret as JSON writes it, where that differs: with a quote or a
+/// backslash in it, the value itself is nowhere in the encoded text.
+fn in_json(secret: &str) -> Option<String> {
+    let encoded = serde_json::to_string(secret).ok()?;
+    let inner = encoded[1..encoded.len() - 1].to_string();
+    (inner != secret).then_some(inner)
+}
+
 /// Whether text already cleaned still holds one of the vault's secrets or
 /// looks as if it holds a secret.
 fn still_holds(out: &str, secrets: &Secrets) -> bool {
-    let survivor = secrets
-        .values
-        .iter()
-        .any(|s| s.chars().count() >= 4 && out.contains(s.as_str()));
+    let survivor = secrets.values.iter().any(|s| {
+        s.chars().count() >= 4
+            && (out.contains(s.as_str()) || in_json(s).is_some_and(|j| out.contains(&j)))
+    });
     let plain = unmarked(out).0;
     survivor || !corelens_collect::scrub::looks_clean(&plain) || secret_data_unmasked(&plain)
 }
@@ -875,6 +888,9 @@ fn cleaned(text: &str, secrets: &Secrets) -> String {
         } else {
             word_bounded(&out, s, &m)
         };
+        if let Some(j) = in_json(s).filter(|_| s.chars().count() >= 4) {
+            out = out.replace(&j, &m);
+        }
     }
     out = replace_shapes(&out, &mark);
     if secrets.personal {
@@ -942,7 +958,17 @@ pub fn gate_sections(sections: &[(&str, &str)], secrets: &Secrets) -> Vec<Sectio
 /// that cannot be made safe is [`Withheld`].
 pub fn gate_lines<S: AsRef<str>>(lines: &[S], secrets: &Secrets) -> Vec<Result<String, Withheld>> {
     match keyed(lines) {
-        Some(parts) => parts.iter().map(|p| gate(p, secrets)).collect(),
+        // Cleaned together first: a FortiGate's community is known only by
+        // the `config` line above it.
+        Some(parts) => {
+            let together = cleaned(&parts.join("\n"), secrets);
+            let lines: Vec<&str> = together.split('\n').collect();
+            if lines.len() == parts.len() {
+                lines.iter().map(|p| gate(p, secrets)).collect()
+            } else {
+                parts.iter().map(|p| gate(p, secrets)).collect()
+            }
+        }
         // A line holding a line end of its own cannot be lined up again;
         // each is then gated as it stands, which still finds a whole block
         // in one.
@@ -1738,6 +1764,23 @@ canary-user-dlee [dhcp] | 192.0.2.172 | 00:11:22:33:55:03\n";
                 gate_sections(&[("translation", text)], &secrets())[0].text,
                 *text
             );
+        }
+    }
+
+    #[test]
+    fn a_secret_in_a_json_field_is_removed_and_a_route_community_kept() {
+        let none = Secrets::default();
+        for (text, secret) in [
+            (r#"{"snmp_community":"fake-comm-1"}"#, "fake-comm-1"),
+            (r#"{"auth-password":"fake \"quoted\" pass"}"#, "quoted"),
+        ] {
+            if let Ok(clean) = gate(text, &none) {
+                assert!(!clean.contains(secret), "{text}: {clean}");
+            }
+        }
+        let held = Secrets::new(vec!["fake\"vault\\value".into()]);
+        if let Ok(clean) = gate(r#"{"note":"fake\"vault\\value"}"#, &held) {
+            assert!(!clean.contains("vault"), "{clean}");
         }
     }
 }

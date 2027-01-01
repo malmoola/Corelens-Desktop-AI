@@ -150,6 +150,15 @@ pub fn remember_secret(value: &str) {
     }
 }
 
+/// The secrets this process was given while it runs: a value typed for one
+/// change among them, which no vault holds and a device may print back.
+pub fn remembered_secrets() -> Vec<String> {
+    secrets()
+        .read()
+        .map(|s| s.iter().map(|v| v.to_string()).collect())
+        .unwrap_or_default()
+}
+
 /// Verbose lines until `until_ms` (0 turns them off).
 pub fn set_verbose_until(until_ms: i64) {
     VERBOSE_UNTIL.store(until_ms, Ordering::Relaxed);

@@ -21,6 +21,9 @@ use regex::{Regex, RegexSet};
 /// them apart (`ve`, not `v`, which is also `vrf`).
 const INFORMS: &str = "in(?:f(?:o(?:r(?:ms?)?)?)?)?";
 const TRAPS: &str = "tr(?:a(?:ps?)?)?";
+/// A trap host and the word after it, which is its v1 community whatever
+/// follows, unless it is a keyword ([`trap_host_keyword`]).
+const TRAP_HOST: &str = r"^(\s*snmp-server host \S+(?: (?:informs?|traps?|vrf \S+|use-vrf \S+|udp-port \d+|port \d+))*) (?P<v>\S+)(.*)$";
 const VERSION: &str = "ve(?:r(?:s(?:i(?:on?)?)?)?)?";
 
 /// One rule: the line it reads, where the value is (the group `v`), and
@@ -35,6 +38,9 @@ struct Rule {
     /// Only a value in clear is taken: one that begins with a stored
     /// form's type (`5 …`, `sha512 …`) is left to the rules after.
     clear_only: bool,
+    /// A word that stands where the value may: a keyword, or an address.
+    /// Only a trap host's line has these.
+    trap_host: bool,
 }
 
 /// Whether `value` begins with the type of a stored form and goes on
@@ -63,6 +69,7 @@ fn rules() -> &'static (Vec<Rule>, RegexSet) {
             xml: false,
             short_number_ok: false,
             clear_only: false,
+            trap_host: false,
         };
         let mut rules = vec![
             // What a show command prints of a key chain and of a community,
@@ -113,7 +120,10 @@ fn rules() -> &'static (Vec<Rule>, RegexSet) {
             // host's keywords may be shortened (`inf vers 2c`), as IOS
             // takes them.
             plain(&format!(r"^(\s*snmp-server host \S+(?: (?:{INFORMS}|{TRAPS}|vrf \S+|udp-port \d+))* {VERSION} (?:1|2c)) (?P<v>\S+)(.*)$")),
-            plain(r"^(\s*snmp-server host \S+(?: (?:informs|traps|vrf \S+))*) (?P<v>\S+)$"),
+            Rule {
+                trap_host: true,
+                ..plain(TRAP_HOST)
+            },
             // ASA names the interface before the host, and the community
             // after its own keyword.
             plain(r"^(\s*snmp-server host .*?\scommunity(?: \d)?) (?P<v>\S+)"),
@@ -129,7 +139,17 @@ fn rules() -> &'static (Vec<Rule>, RegexSet) {
             plain(r"^(\s*crypto isakmp key) (?P<v>\S+)( .*)$"),
             plain(r"^(\s*pre-shared-key(?: local| remote)?(?: \d)?) (?P<v>.*)$"),
             plain(r"(?:^|\s)(pre-share key(?: \d)?) (?P<v>\S+)"),
-            plain(r"^(\s*(?:ip )?ospf (?:authentication-key|message-digest-key \d+ md5)(?: \d)?) (?P<v>.*)$"),
+            plain(r"^(\s*(?:ip )?ospf (?:authentication-key|message-digest-key \d+ \S+)(?: \d)?) (?P<v>.*)$"),
+            plain(r"^(\s*area \S+ (?:virtual-link|sham-link) .*?(?:authentication-key|message-digest-key \d+ \S+)(?: \d)?) (?P<v>\S+)(.*)$"),
+            plain(r"^(\s*(?:ip |ipv6 )?nhrp authentication(?: \d)?) (?P<v>\S+)"),
+            // What `show standby`, `show vrrp` and `show glbp` print of a
+            // group's key, and `show vtp password`.
+            plain(r"^(\s*(?i:authentication) text(?:, string)?) (?P<v>\S.*)$"),
+            plain(r"^(\s*(?i:vtp password)\s*:) *(?P<v>\S.*)$"),
+            // A v1 or v2c community as `show snmp group` and `show snmp
+            // host` name it.
+            plain(r"^(\s*(?i:groupname):) *(?P<v>\S+)(\s+(?i:security model): ?v(?:1|2c).*)$"),
+            plain(r"(?:^|\s)((?i:user):) *(?P<v>\S+)(\s+(?i:security model): ?v(?:1|2c).*)$"),
             // OSPFv3's IPsec keys, and EIGRP's named mode.
             plain(r"(?:^|\s)((?:authentication|encryption) ipsec spi \d+) (?P<v>.*)$"),
             plain(r"(?:^|\s)(authentication mode hmac-sha-256(?: \d)?) (?P<v>\S+)"),
@@ -137,9 +157,9 @@ fn rules() -> &'static (Vec<Rule>, RegexSet) {
             // A group's key, or its text password alone after
             // `authentication`; `authentication md5 key-chain NAME` names
             // a chain and stays.
-            plain(r"^(\s*(?:standby|vrrp) \d+ authentication (?:md5 key-string|text)(?: \d)?) (?P<v>.*)$"),
-            plain(r"^(\s*(?:standby|vrrp) \d+ authentication(?: \d)?) (?P<v>\S+)$"),
-            plain(r"^(\s*(?:ntp|tunnel) (?:authentication-key \d+ md5|key)(?: \d)?) (?P<v>.*)$"),
+            plain(r"^(\s*(?:standby|vrrp|glbp) \d+ authentication (?:md5 key-string|text)(?: \d)?) (?P<v>.*)$"),
+            plain(r"^(\s*(?:standby|vrrp|glbp) \d+ authentication(?: \d)?) (?P<v>\S+)$"),
+            plain(r"^(\s*(?:ntp|tunnel) (?:authentication-key \d+ \S+|key)(?: \d)?) (?P<v>.*)$"),
             // A group's key on a line of its own under the group, as NX-OS
             // writes it (no `standby N` or `vrrp N` in front), a MACsec
             // key, and an interface's key as IOS XR writes it. Each asks
@@ -148,7 +168,7 @@ fn rules() -> &'static (Vec<Rule>, RegexSet) {
             plain(r"^(\s*authentication md5 key-string(?: \d)?) (?P<v>\S.*)$"),
             plain(r"^(\s*authentication text) (?P<v>\S.*)$"),
             plain(r"^(\s*key-octet-string(?: \d)?) (?P<v>\S.*)$"),
-            plain(r"^(\s*message-digest-key \d+ md5(?: encrypted| clear)?(?: \d)?) (?P<v>\S.*)$"),
+            plain(r"^(\s*message-digest-key \d+ \S+(?: encrypted| clear)?(?: \d)?) (?P<v>\S.*)$"),
             plain(r"^(\s*authentication-key(?: encrypted| clear)?(?: \d)?) (?P<v>\S.*)$"),
             plain(r"^(\s*(?:password|secret)(?: \d{1,2})?) (?P<v>\S+)$"),
             plain(r"^(\s*wpa-psk(?: ascii| hex)?(?: \d)?) (?P<v>.*)$"),
@@ -168,7 +188,7 @@ fn rules() -> &'static (Vec<Rule>, RegexSet) {
             plain(r#"^(\s*set (?:auth-pwd|priv-pwd|authkey|enckey|authentication-key|key-string|md5-key|api-key|apikey|token|access-token|client-secret|server-key|auth-key)) (?P<v>.*)$"#),
             plain(r#"^(\s*set \S*(?:password|secret|psk|community)\S*) (?P<v>.*)$"#),
             // Junos
-            plain(r"^(\s*set snmp community) (?P<v>\S+)(.*)$"),
+            plain(r#"(?:^|\s)((?:set|delete|activate|deactivate|protect|unprotect|annotate|\[edit)(?: \S+)*? snmp community) (?P<v>"[^"]*"|[^\s\]]+)(.*)$"#),
             plain(r#"^(\s*(?:encrypted-password|plain-text-password-value|pre-shared-key (?:ascii-text|hexadecimal)|authentication-key|key \d+ secret|secret|md5 \d+ key)) (?P<v>.*)$"#),
             plain(r#"((?:secret|authentication-key|privacy-key|authentication-password|privacy-password|ascii-text|hexadecimal|encrypted-password|community-name|value)) (?P<v>"\$\d+\$[^"]*"(?: ## SECRET-DATA)?)"#),
             plain(r"(?:^|\s)(authentication-key \d+ type \S+ value) (?P<v>\S+)"),
@@ -216,6 +236,54 @@ pub const REMOVED: &str = "<removed-by-corelens>";
 
 /// The mark written inside XML.
 const REMOVED_XML: &str = "&lt;removed-by-corelens&gt;";
+
+/// Whether the word after a trap host is one of its keywords, or an
+/// address (ASA names the interface before the host), and no community.
+fn trap_host_keyword(word: &str) -> bool {
+    let w = word.to_ascii_lowercase();
+    word.parse::<std::net::IpAddr>().is_ok()
+        || [
+            ("informs", 2),
+            ("traps", 2),
+            ("version", 2),
+            ("vrf", 3),
+            ("use-vrf", 3),
+            ("udp-port", 3),
+            ("port", 4),
+            ("community", 4),
+            ("source-interface", 6),
+            ("filter-vrf", 6),
+        ]
+        .iter()
+        .any(|(k, least)| w.len() >= *least && k.starts_with(w.as_str()))
+}
+
+/// Where a configuration line may begin inside `line`, beside its start:
+/// after a device's prompt (a terminal's log), and after what a device's
+/// own log writes before the command it recorded (`|snmp-server …`,
+/// `logged command:…`, `cmd=…`, `command '…`). The rules know a secret by
+/// the keyword its line begins with, so each is read from there as well.
+fn commands_within(line: &str) -> Vec<usize> {
+    static RE: OnceLock<[Regex; 2]> = OnceLock::new();
+    if !line.contains(['#', '>', ']', '$', '|', ':', '=', '\'']) {
+        return Vec::new();
+    }
+    let [prompt, logged] = RE.get_or_init(|| {
+        [
+            Regex::new(r"^\s*(?:\[[^\]\s]+\]|<[^>\s]+>|[^\s#>$|]+(?: \([^)]*\))? ?[#>$])\s*")
+                .expect("a fixed regex"),
+            Regex::new(r#"\||(?i:\b(?:logged command|cmd|command)\s*[:=]?\s*['"]?)"#)
+                .expect("a fixed regex"),
+        ]
+    });
+    prompt
+        .find(line)
+        .into_iter()
+        .chain(logged.find_iter(line))
+        .map(|m| m.end())
+        .filter(|at| *at > 0 && *at < line.len())
+        .collect()
+}
 
 /// A line no rule reads: what a person wrote about a thing, which says
 /// `password` or `key` in a sentence and holds none.
@@ -269,6 +337,7 @@ fn apply(rule: &Rule, line: &str, mark: Marker) -> String {
                     && value.len() <= 4
                     && value.bytes().all(|b| b.is_ascii_digit()))
                 || (rule.clear_only && typed_form(value))
+                || (rule.trap_host && trap_host_keyword(value))
             {
                 return whole.as_str().to_string();
             }
@@ -299,6 +368,7 @@ fn scrub_prose(line: &str, mark: Marker) -> String {
         xml: false,
         short_number_ok: false,
         clear_only: false,
+        trap_host: false,
     });
     apply(rule, line, mark)
 }
@@ -348,10 +418,42 @@ fn scrub_line_any_case(line: &str, mark: Marker) -> String {
     )
 }
 
+/// One line, as prose or as configuration.
+fn scrub_either(line: &str, mark: Marker) -> String {
+    if is_prose(line) {
+        scrub_prose(line, mark)
+    } else {
+        scrub_line_any_case(line, mark)
+    }
+}
+
 /// A configuration with its secrets removed, each replaced by the same
 /// mark.
 pub fn scrub(text: &str) -> String {
     scrub_with(text, &|_, _| REMOVED.to_string())
+}
+
+/// The words of `line` that only say it is taken out again (`no `, `undo `):
+/// what follows is the line itself, its secret included.
+fn negation(line: &str) -> usize {
+    let indent = line.len() - line.trim_start().len();
+    let rest = &line[indent..];
+    ["no ", "undo ", "default "]
+        .into_iter()
+        .find(|n| {
+            rest.get(..n.len())
+                .is_some_and(|w| w.eq_ignore_ascii_case(n))
+        })
+        .map_or(0, |n| indent + n.len())
+}
+
+/// [`scrub_either`], of the line a `no` takes out as of the line itself.
+fn scrub_negated(line: &str, mark: Marker) -> String {
+    let whole = scrub_either(line, mark);
+    match negation(&whole) {
+        0 => whole,
+        at => format!("{}{}", &whole[..at], scrub_either(&whole[at..], mark)),
+    }
 }
 
 /// A configuration with its secrets removed, each replaced by what `mark`
@@ -363,6 +465,7 @@ pub fn scrub_with(text: &str, mark: Marker) -> String {
     let mut blocks = fortios_community_values(&out);
     blocks.extend(junos_community_values(&out));
     blocks.extend(routeros_community_values(&out));
+    blocks.extend(community_table_values(&out));
     blocks.sort_by_key(|r| r.start);
     // From the last to the first, so the places still to do stay put.
     for value in blocks.into_iter().rev() {
@@ -375,13 +478,16 @@ pub fn scrub_with(text: &str, mark: Marker) -> String {
             Some(b) => (b, "\n"),
             None => (line, ""),
         };
-        if is_prose(body) {
-            lines.push_str(&scrub_prose(body, mark));
-            lines.push_str(end);
-        } else {
-            lines.push_str(&scrub_line_any_case(body, mark));
-            lines.push_str(end);
+        let mut body = scrub_negated(body, mark);
+        // From the last to the first, so the places still to do stay put.
+        for at in commands_within(&body).into_iter().rev() {
+            let Some(tail) = body.get(at..) else { continue };
+            let tail = scrub_negated(tail, mark);
+            body.truncate(at);
+            body.push_str(&tail);
         }
+        lines.push_str(&body);
+        lines.push_str(end);
     }
     // The keys a FortiGate's IPsec SAs encrypt with now, which its tunnel
     // list prints after `key=`.
@@ -434,38 +540,49 @@ fn fortios_community_values(text: &str) -> Vec<Range<usize>> {
 ///
 /// `show configuration snmp` prints the communities with no `snmp {`
 /// around them. One at the top of the text is still an SNMP community
-/// where its block sets what only those do (`authorization`, `clients`,
-/// `view`); a community of routes sets `members`.
+/// unless its block sets `members`, as a community of routes does.
+///
+/// `| display inheritance` names an inherited community in a comment of its
+/// own above it (`## 'X' was inherited from group 'G'`), which goes with
+/// it.
 fn junos_community_values(text: &str) -> Vec<Range<usize>> {
     static RE: OnceLock<Regex> = OnceLock::new();
     let re = RE.get_or_init(|| {
-        Regex::new(r#"^\s*community (?P<v>"[^"]*"|[^\s;{]+)\s*[;{]"#).expect("a fixed regex")
+        Regex::new(
+            r#"^\s*(?:(?:inactive|protect|active): )*community (?P<v>"[^"]*"|[^\s;{]+)\s*[;{]"#,
+        )
+        .expect("a fixed regex")
     });
     let lines: Vec<&str> = text.split_inclusive('\n').collect();
-    // Whether the block opened on line `n` sets what only an SNMP
-    // community does, directly inside it.
+    // Whether the block opened on line `n` sets nothing directly inside it
+    // that only a community of routes does.
     let snmp_block = |n: usize| {
         let mut depth = 0usize;
         for line in &lines[n..] {
             let words = line.trim();
             if depth == 1
-                && ["authorization", "clients", "view"]
+                && ["members", "invert-match"]
                     .iter()
                     .any(|k| words.split_whitespace().next() == Some(k))
             {
-                return true;
+                return false;
             }
             if words.ends_with('{') {
                 depth += 1;
             } else if words == "}" || words.starts_with("} ") {
                 depth = depth.saturating_sub(1);
                 if depth == 0 {
-                    return false;
+                    return true;
                 }
             }
         }
-        false
+        true
     };
+    static INHERITED: OnceLock<Regex> = OnceLock::new();
+    let inherited = INHERITED.get_or_init(|| {
+        Regex::new(r"^\s*## '(?P<v>[^']+)' was inherited from group").expect("a fixed regex")
+    });
+    let mut comments: Vec<Range<usize>> = Vec::new();
     let mut found = Vec::new();
     let mut path: Vec<String> = Vec::new();
     let mut at = 0usize;
@@ -474,6 +591,15 @@ fn junos_community_values(text: &str) -> Vec<Range<usize>> {
         at += line.len();
         let body = line.trim_end_matches(['\n', '\r']);
         let words = body.trim();
+        if words.starts_with("##") {
+            if let Some(v) = inherited.captures(body).and_then(|c| c.name("v")) {
+                if !not_a_value(v.as_str()) {
+                    comments.push(start + v.start()..start + v.end());
+                }
+            }
+            continue;
+        }
+        let above = std::mem::take(&mut comments);
         let under_snmp = match path.last().map(String::as_str) {
             Some("snmp") => true,
             None => words.ends_with('{') && re.is_match(body) && snmp_block(n),
@@ -481,6 +607,7 @@ fn junos_community_values(text: &str) -> Vec<Range<usize>> {
         };
         if under_snmp {
             if let Some(v) = re.captures(body).and_then(|c| c.name("v")) {
+                found.extend(above);
                 if !not_a_value(v.as_str()) {
                     found.push(start + v.start()..start + v.end());
                 }
@@ -489,12 +616,43 @@ fn junos_community_values(text: &str) -> Vec<Range<usize>> {
         if let Some(head) = words.strip_suffix('{') {
             path.push(
                 head.split_whitespace()
-                    .next()
+                    .find(|w| !w.ends_with(':'))
                     .unwrap_or_default()
                     .to_string(),
             );
         } else if words == "}" || words.starts_with("} ") {
             path.pop();
+        }
+    }
+    found
+}
+
+/// Where a table of communities holds them: the first word of each row
+/// under a heading that begins with `Community` (`show snmp` on NX-OS,
+/// `show snmp-server` on ArubaOS-Switch), to the next empty line.
+fn community_table_values(text: &str) -> Vec<Range<usize>> {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    let heading = RE.get_or_init(|| {
+        Regex::new(r"(?i)^\s*community(?: name| string)?\s{2,}.*\b(?:group|access|view|context|acl|type|status)\b").expect("a fixed regex")
+    });
+    let mut found = Vec::new();
+    let mut inside = false;
+    let mut at = 0usize;
+    for line in text.split_inclusive('\n') {
+        let start = at;
+        at += line.len();
+        let body = line.trim_end();
+        if heading.is_match(body) {
+            inside = true;
+            continue;
+        }
+        let Some(word) = body.split_whitespace().next() else {
+            inside = false;
+            continue;
+        };
+        if inside && !not_a_value(word) {
+            let from = start + (body.len() - body.trim_start().len());
+            found.push(from..from + word.len());
         }
     }
     found
@@ -542,14 +700,30 @@ pub fn looks_clean(text: &str) -> bool {
     // The optional `5` / `7` / `9` before a Cisco value is the encryption type, not the secret.
     static RE: OnceLock<Regex> = OnceLock::new();
     let re = RE.get_or_init(|| Regex::new(&format!(r"(?mi)^\s*(?:enable secret(?: level \d+)?|snmp-server community|snmp-server host \S+(?: \S+)*? {VERSION} (?:1|2c)|(?:radius-server|tacacs-server) host .*? key(?: \d)?|server-private .*? key(?: \d)?|set password|set psksecret|pre-shared-key|key-string|tunnel-group .* key|encrypted-password)(?: (?:\d|sha512|sha256|md5))? (\S+)")).expect("a fixed regex"));
-    let survivor = re
-        .captures_iter(text)
-        .any(|c| !c[1].starts_with("<removed-by-corelens"));
+    static TRAP: OnceLock<Regex> = OnceLock::new();
+    let trap = TRAP.get_or_init(|| Regex::new(TRAP_HOST).expect("a fixed regex"));
+    let left = |line: &str| {
+        re.captures(line)
+            .is_some_and(|c| !c[1].starts_with("<removed-by-corelens"))
+            || trap.captures(line).is_some_and(|c| {
+                let v = &c["v"];
+                !v.starts_with("<removed-by-corelens") && !trap_host_keyword(v)
+            })
+    };
+    let survivor = text.lines().any(|l| {
+        left(l)
+            || left(&l[negation(l)..])
+            || commands_within(l)
+                .into_iter()
+                .filter_map(|at| l.get(at..))
+                .any(left)
+    });
     let marked = |v: &str| v.trim_matches('"').starts_with("<removed-by-corelens");
     let community = fortios_community_values(text)
         .into_iter()
         .chain(junos_community_values(text))
         .chain(routeros_community_values(text))
+        .chain(community_table_values(text))
         .any(|value| !marked(&text[value]));
     !survivor
         && !community
@@ -1161,5 +1335,46 @@ end
         ] {
             assert_eq!(scrub(line).trim_end(), kept);
         }
+    }
+
+    #[test]
+    fn a_secret_in_a_less_common_line_is_removed() {
+        for (line, secret) in [
+            (
+                "ip ospf message-digest-key 1 md5 7 00FAKEDIGEST",
+                "00FAKEDIGEST",
+            ),
+            (
+                " area 0 virtual-link 192.0.2.1 message-digest-key 1 md5 fake-vlink-key",
+                "fake-vlink-key",
+            ),
+            (" ip nhrp authentication fakenhrp", "fakenhrp"),
+            ("vtp password fake-vtp-pass", "fake-vtp-pass"),
+            (" glbp 1 authentication text fake-glbp", "fake-glbp"),
+            (
+                "ntp authentication-key 5 hmac-sha2-256 fake-ntp-key",
+                "fake-ntp-key",
+            ),
+            (
+                "no snmp-server community fake-comm-1 group network-operator",
+                "fake-comm-1",
+            ),
+            (
+                "set groups SNMP snmp community fake-comm-2 authorization read-only",
+                "fake-comm-2",
+            ),
+            ("SW1#snmp-server community fake-comm-3 RO", "fake-comm-3"),
+        ] {
+            let clean = scrub(line);
+            assert!(!clean.contains(secret), "{line}: {clean}");
+            assert!(looks_clean(&clean), "{clean}");
+        }
+    }
+
+    /// A route's community is routing policy, not a password.
+    #[test]
+    fn a_junos_route_community_is_left_alone() {
+        let line = "set policy-options community CUSTOMER members 65000:100";
+        assert_eq!(scrub(line), line);
     }
 }

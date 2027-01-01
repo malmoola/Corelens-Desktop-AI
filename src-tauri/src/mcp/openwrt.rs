@@ -150,7 +150,12 @@ fn base_allowed(w: &[&str]) -> bool {
         | ["free"]
         | ["ps"]
         | ["wg", "show"] => true,
-        ["uci", "show", name] | ["uci", "get", name] => uci_name(name),
+        ["uci", "show", name] => uci_name(name),
+        // `uci get` prints the value alone, with nothing to know it by:
+        // not one of a secret, which `uci show` prints masked.
+        ["uci", "get", name] => {
+            uci_name(name) && !name.rsplit('.').next().is_some_and(secret_option)
+        }
         // `wg show wg0` hides the keys; `wg show wg0 private-key` and
         // `wg showconf` print them, and are not here.
         ["wg", "show", iface] => plain_name(iface) && *iface != "all",
@@ -250,19 +255,38 @@ pub fn allows(command: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Whether an option's value is a secret, by its name: WireGuard's and
+/// strongSwan's keys, Wi-Fi keys and PSKs, PPP and SAE passwords, RADIUS
+/// secrets, SNMP communities. A public key is none.
+fn secret_option(name: &str) -> bool {
+    let n = name.to_ascii_lowercase();
+    !n.contains("public_key")
+        && !n.contains("pubkey")
+        && [
+            "key",
+            "psk",
+            "secret",
+            "passw",
+            "pwd",
+            "passphrase",
+            "token",
+            "community",
+            "credential",
+        ]
+        .iter()
+        .any(|part| n.contains(part))
+}
+
 fn rules() -> &'static [Regex] {
     static R: OnceLock<Vec<Regex>> = OnceLock::new();
     R.get_or_init(|| {
-        // The secret option names: WireGuard's keys, Wi-Fi keys and PSKs,
-        // PPP and SAE passwords, RADIUS secrets. Not `public_key`.
-        let names = r"(?:private_key|preshared_key|psk|password|key|key[1-4]|secret|[A-Za-z0-9]+_(?:password|psk|secret))";
         [
             // `uci show`: `network.wgclient.private_key='…'`.
-            format!(r"(?m)^(\s*[A-Za-z0-9_.@\[\]-]+\.{names}=).*$"),
+            r"(?m)^(\s*[A-Za-z0-9_.@\[\]-]+\.(?P<n>[A-Za-z0-9_-]+)=).*$",
             // `/etc/config/*`: `option key '…'`, `list key "…"`.
-            format!(r"(?m)^(\s*(?:option|list)\s+{names}\s+).*$"),
+            r#"(?m)^(\s*(?:option|list)\s+['"]?(?P<n>[A-Za-z0-9_-]+)['"]?\s+).*$"#,
             // `wg show` prints `(hidden)`, but never trust that.
-            r"(?m)^(\s*(?:private|preshared) key:\s*).*$".to_string(),
+            r"(?m)^(\s*(?P<n>(?:private|preshared) key):\s*).*$",
         ]
         .iter()
         .map(|p| Regex::new(p).expect("a fixed regex"))
@@ -275,7 +299,13 @@ pub fn scrub(text: &str) -> String {
     let mut out = text.to_string();
     for re in rules() {
         out = re
-            .replace_all(&out, |c: &regex::Captures| format!("{}'{MARK}'", &c[1]))
+            .replace_all(&out, |c: &regex::Captures| {
+                if secret_option(&c["n"]) {
+                    format!("{}'{MARK}'", &c[1])
+                } else {
+                    c[0].to_string()
+                }
+            })
             .into_owned();
     }
     out
