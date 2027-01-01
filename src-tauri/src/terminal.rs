@@ -2755,6 +2755,23 @@ pub fn argv_for(template: &str, user: &str, host: &str, port: u16) -> Result<Vec
     Ok(filled)
 }
 
+/// Why this address or user name is not handed to another program, or
+/// `None`. Both come from the project, which may be somebody else's file:
+/// one that begins with `-` would be read by the client as an option, and an
+/// option can name a program to run.
+fn not_handed_over(user: &str, host: &str) -> Option<String> {
+    let unfit = |v: &str| v.starts_with('-') || v.chars().any(char::is_control);
+    let shell = |c: char| c.is_whitespace() || "\"'`$;|&<>".contains(c);
+    let what = if unfit(host.trim()) || host.trim().contains(shell) {
+        "address"
+    } else if unfit(user.trim()) {
+        "user name"
+    } else {
+        return None;
+    };
+    Some(format!("The external terminal was not started: this device's {what} is not one that can be handed to another program."))
+}
+
 /// Hands the connection to the terminal the machine already has.
 ///
 /// **The password does not go with it, and it is not an oversight.** PuTTY's
@@ -2785,6 +2802,9 @@ pub fn ssh_external(
     };
     let port =
         crate::device_port::for_page(&state, None, address, port, crate::device_port::Over::Ssh);
+    if let Some(why) = not_handed_over(&username, address) {
+        return Err(why);
+    }
     let argv = argv_for(template, username.trim(), address, port)?;
     let (program, args) = argv
         .split_first()
@@ -2925,6 +2945,17 @@ mod tests {
     #[test]
     fn an_empty_command_is_refused_rather_than_run() {
         assert!(argv_for("   ", "ops", "192.0.2.10", 22).is_err());
+        // An address or a name that the client would read as an option.
+        for host in [
+            "-oProxyCommand=fake",
+            "-oProxyCommand=touch fake",
+            "a b",
+            "a\nb",
+        ] {
+            assert!(super::not_handed_over("", host).is_some(), "{host:?}");
+        }
+        assert!(super::not_handed_over("-oProxyCommand=fake", "192.0.2.10").is_some());
+        assert!(super::not_handed_over("EXAMPLE\\ops", "fe80::1%eth0").is_none());
     }
 
     #[test]

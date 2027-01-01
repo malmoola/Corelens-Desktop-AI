@@ -1813,6 +1813,11 @@ impl Device {
         Ok(output)
     }
 
+    /// The prompt the device drew last.
+    pub fn stands_at(&self) -> &str {
+        &self.last_prompt.as_ref().unwrap_or(&self.prompt).text
+    }
+
     /// [`Device::run`] with a time limit of its own for this one command, in
     /// place of the session's.
     pub async fn run_within(&mut self, command: &str, limit: Duration) -> Result<String, SshError> {

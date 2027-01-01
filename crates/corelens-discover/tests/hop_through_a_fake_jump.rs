@@ -51,6 +51,9 @@ struct JumpHost {
     lands: &'static str,
 }
 
+/// The key the device at 198.51.100.13 shows.
+const FAR_KEY: &str = "SHA256:AAAAfakeAAAAfakeAAAAfakeAAAAfakeAAAAfakeAAA";
+
 /// A notice in words a failed `ssh` also uses.
 const NOTICE: &str = "This system is for authorised use only.\r\nAccess denied to anyone else; a connection closed without notice is logged.\r\n";
 
@@ -115,6 +118,9 @@ impl server::Handler for JumpHost {
                     self.stage = Stage::AskedFingerprint;
                     // The echo, then the fingerprint question.
                     format!("{command}\r\nThe authenticity of host '198.51.100.4' can't be established.\r\nED25519 key fingerprint is SHA256:Example.\r\nAre you sure you want to continue connecting (yes/no/[fingerprint])? ")
+                } else if command.starts_with("ssh ") && command.contains("198.51.100.13") {
+                    self.stage = Stage::AskedFingerprint;
+                    format!("{command}\r\nThe authenticity of host '198.51.100.13' can't be established.\r\nED25519 key fingerprint is {FAR_KEY}.\r\nAre you sure you want to continue connecting (yes/no/[fingerprint])? ")
                 } else if command.starts_with("ssh ") && command.contains("198.51.100.8") {
                     // A target with a notice before its password question.
                     self.noticed = true;
@@ -550,8 +556,11 @@ async fn a_jump_that_cannot_reach_the_target_says_which_device_it_could_not_reac
 /// The jump host, logged in to, with the hop's own deadline far enough
 /// away that only what the hop reads can end it sooner.
 async fn at_the_jump_host() -> Device {
+    at_the_jump_host_with(Arc::new(std::sync::Mutex::new(HostKeyStore::new()))).await
+}
+
+async fn at_the_jump_host_with(store: Arc<std::sync::Mutex<HostKeyStore>>) -> Device {
     let port = start().await;
-    let store = Arc::new(std::sync::Mutex::new(HostKeyStore::new()));
     let creds = Credentials {
         username: "netops".into(),
         password: Secret::new("correct-horse"),
@@ -670,4 +679,56 @@ async fn a_failure_no_prompt_follows_is_given_up_on_after_a_short_wait() {
         waited < corelens_discover::hop::SETTLE + Duration::from_secs(10),
         "waited {waited:?}"
     );
+}
+
+/// The key a device shows when it is hopped to is remembered, and another
+/// one shown later ends the hop before the password is typed.
+#[tokio::test]
+async fn a_changed_key_at_the_far_end_of_a_hop_ends_it() {
+    let store = Arc::new(std::sync::Mutex::new(HostKeyStore::new()));
+    let secret = Secret::new("correct-horse");
+    let mut first = at_the_jump_host_with(Arc::clone(&store)).await;
+    first
+        .hop_to(
+            HopDialect::OpenSsh,
+            "netops",
+            "198.51.100.13",
+            &secret,
+            None,
+        )
+        .await
+        .expect("a first meeting lands");
+    let kept: Vec<(String, String)> = store
+        .lock()
+        .unwrap()
+        .entries()
+        .map(|(h, k)| (h.to_string(), k.to_string()))
+        .collect();
+    assert!(
+        kept.iter()
+            .any(|(h, k)| h.contains("198.51.100.13") && k == FAR_KEY),
+        "{kept:?}"
+    );
+
+    // The same device, remembered with another key.
+    let other = "SHA256:BBBBfakeBBBBfakeBBBBfakeBBBBfakeBBBBfakeBBB";
+    let changed = Arc::new(std::sync::Mutex::new(HostKeyStore::from_pairs(
+        kept.into_iter().map(|(h, k)| {
+            let k = if k == FAR_KEY { other.to_string() } else { k };
+            (h, k)
+        }),
+    )));
+    let mut second = at_the_jump_host_with(changed).await;
+    let err = second
+        .hop_to(
+            HopDialect::OpenSsh,
+            "netops",
+            "198.51.100.13",
+            &secret,
+            None,
+        )
+        .await
+        .expect_err("a changed key is refused");
+    assert!(err.to_string().contains("198.51.100.13"), "{err}");
+    assert_eq!(second.hostname(), "leaf-b02");
 }

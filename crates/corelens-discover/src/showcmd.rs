@@ -243,6 +243,48 @@ const ACTING_PROGRAMS: &[&str] = &[
     "sendmail",
 ];
 
+/// Those of [`ACTING_PROGRAMS`] that are also words of a configuration, and
+/// so are looked for with a pattern (`| include interface|shutdown`). Only
+/// where the command line is a shell do they run: [`acts_in_a_shell`].
+const ALSO_KEYWORDS: &[&str] = &[
+    "ip", "shutdown", "service", "ssh", "telnet", "source", "config", "tftp", "ftp", "timeout",
+];
+
+/// `command` cut at each `|` that is not inside double quotes. Quotes that
+/// do not close are taken for nothing.
+fn cut_at_pipes(command: &str) -> Vec<&str> {
+    if command.matches('"').count() % 2 == 1 {
+        return command.split('|').collect();
+    }
+    let mut quoted = false;
+    command
+        .split(|c| {
+            quoted ^= c == '"';
+            c == '|' && !quoted
+        })
+        .collect()
+}
+
+/// Why a command that [`check_read_only`] takes is still not sent to a
+/// device whose command line is a shell, or `None`.
+pub fn acts_in_a_shell(command: &str) -> Option<String> {
+    let normal = command.to_ascii_lowercase();
+    cut_at_pipes(&normal)
+        .into_iter()
+        .skip(1)
+        .filter_map(|s| s.split_whitespace().next())
+        .find(|w| ACTING_PROGRAMS.contains(w))
+        .map(|w| format!("`|{w}` runs a program on a device whose command line is a shell"))
+}
+
+/// Whether a prompt is a Unix shell's: `name@host:~$`, `root@host:/#`, or
+/// the dotted version a UniFi switch draws after its model.
+pub fn is_a_shell_prompt(prompt: &str) -> bool {
+    let p = prompt.trim_end();
+    p.ends_with('$')
+        || p.ends_with('#') && (p.contains('@') || p.contains('~') || p.contains("-US."))
+}
+
 /// Whether what follows a pipe into `sort` or `uniq` is options alone: both
 /// write a file when given one's name (`sort -o x`, `uniq in out`).
 fn only_harmless_options(words: &[&str]) -> bool {
@@ -315,7 +357,7 @@ pub fn check_read_only(command: &str) -> Result<(), String> {
 
 /// One command, with whatever its output is piped through.
 fn one_read(command: &str) -> Result<(), String> {
-    let mut segments = command.split('|');
+    let mut segments = cut_at_pipes(command).into_iter();
     let head = segments.next().unwrap_or("").trim();
     let mut words = head.split(' ');
     let verb = words.next().unwrap_or("");
@@ -360,7 +402,7 @@ fn one_read(command: &str) -> Result<(), String> {
         // bar as an alternative is.
         if in_pattern && !segment.starts_with(' ') {
             if modifier.contains('/') && modifier.starts_with(['/', '.', '~'])
-                || ACTING_PROGRAMS.contains(&modifier)
+                || ACTING_PROGRAMS.contains(&modifier) && !ALSO_KEYWORDS.contains(&modifier)
             {
                 return Err(format!(
                     "`|{modifier}` runs a program on a device whose command line is a shell"
@@ -558,6 +600,23 @@ pub fn render(device: &str, address: &str, stamp: &str, sections: &[Section]) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pattern_may_look_for_configuration_words_and_a_shell_is_told_apart() {
+        for c in [
+            "show running-config | include interface|ip address",
+            "show running-config | include interface|shutdown",
+            "show version | grep -E \"up|down\"",
+        ] {
+            assert_eq!(check_read_only(c), Ok(()), "{c}");
+        }
+        assert!(check_read_only("show version | include a|reboot").is_err());
+        assert!(check_read_only("show version | grep \"a\" | tee x").is_err());
+        assert!(acts_in_a_shell("show x | include a|ip link set eth0 down").is_some());
+        assert!(acts_in_a_shell("show x | grep -E \"a|ip\"").is_none());
+        assert!(is_a_shell_prompt("cumulus@leaf:mgmt:~$") && is_a_shell_prompt("root@ap:/#"));
+        assert!(!is_a_shell_prompt("SW1#") && !is_a_shell_prompt("SW1(config)#"));
+    }
 
     fn cmds(list: &[&str]) -> Vec<String> {
         list.iter().map(|s| s.to_string()).collect()

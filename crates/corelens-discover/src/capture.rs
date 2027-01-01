@@ -1973,7 +1973,10 @@ async fn ask_listed(
 ) {
     use crate::showcmd::{check_read_only, Section};
     for (i, command) in commands.iter().enumerate() {
-        if let Err(why) = check_read_only(command) {
+        let shell = crate::showcmd::is_a_shell_prompt(&device.prompt().text)
+            .then(|| crate::showcmd::acts_in_a_shell(command))
+            .flatten();
+        if let Err(why) = check_read_only(command).and_then(|()| shell.map_or(Ok(()), Err)) {
             sections.push(Section {
                 command: command.clone(),
                 output: format!("(not sent: {why})"),
