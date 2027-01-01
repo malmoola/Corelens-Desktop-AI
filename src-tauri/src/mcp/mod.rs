@@ -1173,8 +1173,8 @@ fn too_long(arguments: &Value) -> Option<String> {
 /// mark, and a value after a keyword with the tag of the secret it equals:
 /// either answers a guess. So what the caller gave, where the result
 /// quotes it back, is set aside and put back as it was given. An error is
-/// Corelens's own text throughout; of a result only the first quote of
-/// each is, since what follows is a device's.
+/// Corelens's own text throughout; of a result only the first line may be,
+/// and a name in quotes there with its value after it is not.
 fn gate_but_asked(
     text: &str,
     arguments: &Value,
@@ -1209,7 +1209,17 @@ fn gate_but_asked(
             out = if whole {
                 out.replace(&quoted, &held)
             } else {
-                out.replacen(&quoted, &held, 1)
+                let first = out.find('\n').unwrap_or(out.len());
+                match out[..first].find(&quoted) {
+                    Some(at)
+                        if !out[at + quoted.len()..]
+                            .trim_start()
+                            .starts_with([':', '=', ',']) =>
+                    {
+                        out.replacen(&quoted, &held, 1)
+                    }
+                    _ => out,
+                }
             };
         }
     }
@@ -1401,7 +1411,12 @@ pub(crate) async fn execute_in(
     let (outcome, kind) = match raw.result {
         // A dropped answer is a refusal, not a failure of the tool.
         Err(text) if dropped => (Outcome::error(text), "refused"),
-        Ok(text) => match gate_but_asked(&text, &arguments, &secrets, false) {
+        Ok(text) => match if crate::library::TOOLS.contains(&tool) {
+            // A document's own text throughout.
+            redact::gate(&text, &secrets)
+        } else {
+            gate_but_asked(&text, &arguments, &secrets, false)
+        } {
             // The chat reads a long result in parts, so it is handed the
             // result whole (up to a far higher limit); a client over the
             // bridge is handed what its own limit takes.
@@ -4044,6 +4059,18 @@ mod tests {
         )
         .unwrap();
         assert!(!said.contains("fixture-guess-0001"), "{said}");
+        // Nor does naming a key's label, or a guess, free what follows it.
+        for (text, asked) in [
+            ("head\n\"api_key\": \"fixture-value-0009\"", "api_key"),
+            ("{\"api_key\": \"fixture-value-0009\"}", "api_key"),
+            ("head\nnote \"fixture-guess-0001\"", "fixture-guess-0001"),
+        ] {
+            let said = gate_but_asked(text, &json!({ "query": asked }), &held, false).unwrap();
+            assert!(
+                !said.contains("fixture-value-0009") && !said.contains("fixture-guess-0001"),
+                "{said}"
+            );
+        }
         assert!(too_long(&json!({ "target": "x".repeat(301) })).is_some());
         assert!(too_long(&json!({ "target": "SW1" })).is_none());
     }
