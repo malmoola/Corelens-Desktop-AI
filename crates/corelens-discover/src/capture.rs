@@ -380,7 +380,7 @@ fn write_capture_at(
         .map(|previous| same_configuration(&previous, contents))
         .unwrap_or(false);
 
-    std::fs::write(&path, contents)
+    write_private(&path, contents)
         .map_err(|e| format!("could not write {}: {e}", path.display()))?;
     restrict_permissions(&path);
 
@@ -441,7 +441,7 @@ fn write_show_capture_at(
     // they are not a configuration's to keep, and are not written.
     let contents = crate::fortigate_ipsec::mask_sa_keys(contents);
     let contents = contents.as_str();
-    std::fs::write(&path, contents)
+    write_private(&path, contents)
         .map_err(|e| format!("could not write {}: {e}", path.display()))?;
     // Show output can carry secrets too — `show running-config` in a list is
     // exactly as sensitive as the backup of it.
@@ -512,11 +512,30 @@ fn kept_apart(path: PathBuf, address: &str, port: Option<u16>) -> PathBuf {
     path.with_file_name(named)
 }
 
+/// Writes a file only its owner can read, from before anything is in it.
+fn write_private(path: &Path, contents: &str) -> std::io::Result<()> {
+    use std::io::Write as _;
+    let mut how = std::fs::OpenOptions::new();
+    how.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        how.mode(0o600);
+    }
+    let mut file = how.open(path)?;
+    // One that was there keeps the permissions it had.
+    restrict_permissions(path);
+    file.write_all(contents.as_bytes())
+}
+
 /// Configurations contain secrets, so a backup is readable by its owner only.
 ///
 /// Best effort: on Windows the file inherits the folder's ACL, which is the
 /// platform's own answer to the same question, and there is nothing sensible to
 /// do if the call fails.
+///
+/// A file this writes whole is made that way ([`write_private`]), never
+/// readable first and restricted after.
 fn restrict_permissions(path: &Path) {
     #[cfg(unix)]
     {

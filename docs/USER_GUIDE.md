@@ -1392,8 +1392,11 @@ Where nothing answers a hop on the run's port, it is typed once more without
 the port, so a first device reached on a forwarded port still leads to the
 ones behind it on 22; the log says which hops went there.
 Both engines hop. The collector checks the host key of the first device it
-logs in to against the ones Corelens remembers; the key of a device behind
-it is checked by that device's own `ssh`, so it is not remembered here.
+logs in to against the ones Corelens remembers. The key of a device behind
+it is the one that device's own `ssh` shows: where it prints the fingerprint
+(OpenSSH, NX-OS and others), Corelens remembers it under **SSH host keys** as
+`<address> via <device>` and refuses the hop if it changes. Cisco IOS prints
+none, so behind an IOS device the next key is not checked.
 
 **NVIDIA Cumulus Linux 5 and Aruba CX.** Both engines read a Cumulus 5
 switch (an SN2010 and its kin) through NVUE: each `nv show` is asked as
@@ -1680,7 +1683,8 @@ on this machine only, and can be cleared.
 either engine, a backup, an SSH tab, Path check, Tracert, and Path-Trace's
 checks from a device — a device that refuses the chosen login is offered
 every other SSH login saved in this project, in turn, before it is given up
-on. Only a refused login moves on to the next: a device that does not answer,
+on. An SSH tab to a device Corelens has never connected to offers the chosen
+login alone the first time; connect again to have the others tried. Only a refused login moves on to the next: a device that does not answer,
 or whose host key has changed, is reported at once rather than tried once per
 login. A typed login is enough to start a discovery with: while the vault is
 locked, the run goes without the logins this project keeps, and the line

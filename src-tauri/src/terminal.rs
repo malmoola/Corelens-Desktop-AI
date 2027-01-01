@@ -524,6 +524,8 @@ pub async fn ssh_open(
         Some(via) => crate::device_port::for_page(&state, None, via, via_port, ssh),
         None => target_port,
     };
+    let store = crate::discovery::load_host_keys(&state)?;
+    let mut first_contact = false;
     let (offer, logins) =
         match offered(credential_id, login, false, via.is_some())? {
             Offered::Saved(id) => {
@@ -534,7 +536,20 @@ pub async fn ssh_open(
                     true,
                     (offered_to, dialled),
                 )?;
-                let logins = offer.credentials();
+                let mut logins = offer.credentials();
+                // A host met for the first time is not yet known to be the
+                // device: one that refuses would be handed every password
+                // kept. It is offered one; its key is remembered, and a
+                // second try goes on to the rest.
+                first_contact = offer.remembered_at.is_none()
+                    && logins.len() > 1
+                    && store
+                        .lock()
+                        .map(|s| s.known(offered_to, dialled).is_none())
+                        .unwrap_or(true);
+                if first_contact {
+                    logins.truncate(1);
+                }
                 (Some(offer), logins)
             }
             Offered::Typed(typed) => {
@@ -546,7 +561,6 @@ pub async fn ssh_open(
                     .into(),
             ),
         };
-    let store = crate::discovery::load_host_keys(&state)?;
 
     let options = crate::device_port::ssh_options(dialled);
 
@@ -617,14 +631,14 @@ pub async fn ssh_open(
         let chain = &offer.logins;
         let sent = match &opened {
             Ok((_, taken)) => taken + 1,
-            Err(SshError::AuthFailed { .. }) => chain.len(),
+            Err(SshError::AuthFailed { .. }) if !first_contact => chain.len(),
             Err(_) => 1,
         };
         // What it accepted is the first the next job offers it; one it has
         // stopped accepting is forgotten.
         match &opened {
             Ok((_, taken)) => offer.accepted(&state, *taken, None),
-            Err(SshError::AuthFailed { .. }) => offer.refused_all(&state),
+            Err(SshError::AuthFailed { .. }) if !first_contact => offer.refused_all(&state),
             Err(_) => {}
         }
         for (i, (id, _)) in chain.iter().take(sent).enumerate() {
@@ -639,8 +653,19 @@ pub async fn ssh_open(
         }
     }
     drop(offer);
-    let (shell, _) =
-        opened.map_err(|e| describe_open(Over::Ssh, &address, via.as_deref(), dialled, e))?;
+    let (shell, _) = opened.map_err(|e| {
+        let refused = matches!(e, SshError::AuthFailed { .. });
+        if refused {
+            // The key of a host that refused is remembered as any other's.
+            crate::discovery::persist_host_keys(&app, &store);
+        }
+        let said = describe_open(Over::Ssh, &address, via.as_deref(), dialled, e);
+        if refused && first_contact {
+            format!("{said} Corelens had not connected to it before, so it offered only this login. If this is the right device, connect again and the project's other saved logins are tried too.")
+        } else {
+            said
+        }
+    })?;
     // A login can wait as long as a push takes to be approved, and closing
     // a project closes the sessions there are, not the one still on its
     // way: it used to land afterwards and stay logged in.
