@@ -250,19 +250,53 @@ const ALSO_KEYWORDS: &[&str] = &[
     "ip", "shutdown", "service", "ssh", "telnet", "source", "config", "tftp", "ftp", "timeout",
 ];
 
-/// `command` cut at each `|` that is not inside double quotes. Quotes that
-/// do not close are taken for nothing.
+/// `command` cut at each `|` that is not inside quotes, as a shell reads
+/// them. With a backslash in it, or quotes that do not close, it is cut at
+/// every one.
 fn cut_at_pipes(command: &str) -> Vec<&str> {
-    if command.matches('"').count() % 2 == 1 {
+    let mut open: Option<char> = None;
+    let mut out = Vec::new();
+    let mut from = 0;
+    for (i, c) in command.char_indices() {
+        match (open, c) {
+            (None, '"' | '\'') => open = Some(c),
+            (Some(q), _) if q == c => open = None,
+            (None, '|') => {
+                out.push(&command[from..i]);
+                from = i + 1;
+            }
+            _ => {}
+        }
+    }
+    out.push(&command[from..]);
+    if open.is_some() || command.contains('\\') {
         return command.split('|').collect();
     }
-    let mut quoted = false;
-    command
-        .split(|c| {
-            quoted ^= c == '"';
-            c == '|' && !quoted
-        })
-        .collect()
+    out
+}
+
+/// Why something after a `|` writes or runs a program, wherever the `|`
+/// stands: a network device may not take quotes as hiding one.
+fn acts_after_a_bar(command: &str) -> Result<(), String> {
+    for segment in command.split('|').skip(1) {
+        let word = segment.split_whitespace().next().unwrap_or("");
+        let word = word.trim_matches(['"', '\'']);
+        if word.is_empty() {
+            continue;
+        }
+        let writes = WRITING_PIPES
+            .iter()
+            .any(|(writer, least)| word.len() >= *least && writer.starts_with(word));
+        if writes
+            || RUNNING_PIPES.contains(&word)
+            || ACTING_PROGRAMS.contains(&word) && !ALSO_KEYWORDS.contains(&word)
+        {
+            return Err(format!(
+                "`| {word}` could write a file or run a program on the device"
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Why a command that [`check_read_only`] takes is still not sent to a
@@ -446,7 +480,7 @@ fn one_read(command: &str) -> Result<(), String> {
         }
         in_pattern = PATTERN_PIPES.contains(filter);
     }
-    Ok(())
+    acts_after_a_bar(command)
 }
 
 /// `sh`, `sho` and `show` are all `show`; `dis` and `display` are `display`.
@@ -607,11 +641,19 @@ mod tests {
             "show running-config | include interface|ip address",
             "show running-config | include interface|shutdown",
             "show version | grep -E \"up|down\"",
+            "show version | grep -E 'up|down'",
         ] {
             assert_eq!(check_read_only(c), Ok(()), "{c}");
         }
         assert!(check_read_only("show version | include a|reboot").is_err());
-        assert!(check_read_only("show version | grep \"a\" | tee x").is_err());
+        for c in [
+            "show version | grep \"a\" | tee x",
+            "show version | grep \\\"x | reboot \\\"",
+            "show version | grep '\"' | reboot '\"'",
+            "show running-config | include \"x | redirect bootflash:y \"",
+        ] {
+            assert!(check_read_only(c).is_err(), "{c}");
+        }
         assert!(acts_in_a_shell("show x | include a|ip link set eth0 down").is_some());
         assert!(acts_in_a_shell("show x | grep -E \"a|ip\"").is_none());
         assert!(is_a_shell_prompt("cumulus@leaf:mgmt:~$") && is_a_shell_prompt("root@ap:/#"));

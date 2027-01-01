@@ -626,14 +626,14 @@ fn find_doc<'a>(docs: &'a [Doc], asked: &str, runbooks_only: bool) -> Result<&'a
     match found.len() {
         1 => Ok(found[0]),
         0 => Err(format!(
-            "No {what} is called {asked}. The {what}s: {}.",
+            "No {what} is called `{asked}`. The {what}s: {}.",
             pool.iter()
                 .map(|d| d.name.as_str())
                 .collect::<Vec<_>>()
                 .join(", ")
         )),
         _ => Err(format!(
-            "{asked} could be {}. Say which.",
+            "`{asked}` could be {}. Say which.",
             found
                 .iter()
                 .map(|d| d.name.as_str())
@@ -808,7 +808,7 @@ fn read_text(docs: &[Doc], a: &ReadArgs) -> Result<String, String> {
                 .or_else(|| d.blocks.iter().position(|b| matches!(b, extract::Block::Heading { text, .. } if text.to_lowercase().contains(&want))))
                 .ok_or_else(|| {
                     let heads: Vec<&str> = d.blocks.iter().filter_map(|b| if let extract::Block::Heading { text, level } = b { (*level <= 2).then_some(text.as_str()) } else { None }).take(60).collect();
-                    format!("{} has no heading {sec}. Its headings: {}.", d.name, heads.join("; "))
+                    format!("{} has no heading `{sec}`. Its headings: {}.", d.name, heads.join("; "))
                 })?;
             let level = match &d.blocks[start] {
                 extract::Block::Heading { level, .. } => *level,

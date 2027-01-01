@@ -578,6 +578,10 @@ fn may_cut_management(platform: Platform, inside: Option<&str>, line: &str) -> b
             starts("delete interfaces")
                 || starts("deactivate interfaces")
                 || starts("set interfaces") && l.ends_with(" disable")
+                || starts("wildcard ")
+                    && (l.contains(" delete")
+                        || l.contains("deactivate")
+                        || l.ends_with(" disable"))
         }
         Platform::FortiOs => {
             inside == Some("config system interface")
@@ -692,7 +696,7 @@ fn in_full(platform: Platform, line: &str) -> String {
             if i == 0 || known.contains(&w) {
                 return w;
             }
-            (i <= 4 && w.len() >= 3)
+            (i <= 4 && w.len() >= 2)
                 .then(|| known.iter().copied().find(|k| k.starts_with(w)))
                 .flatten()
                 .or(last)
@@ -702,46 +706,57 @@ fn in_full(platform: Platform, line: &str) -> String {
         .join(" ")
 }
 
+/// Where the `edit`s of a Junos or PAN-OS change have gone, a word of the
+/// path to an entry.
+#[derive(Default, Clone)]
+struct Place {
+    at: Vec<String>,
+    /// An `up` was typed. A level may be more than one word of the path, so
+    /// where that left is known only to be somewhere along it.
+    unsure: bool,
+}
+
 /// A Junos or PAN-OS line with the place it is typed at put in front of its
-/// path, and that place moved by `edit`, `up` and `top`. `None` where the
-/// line only moves.
-fn from_the_top(at: &mut Vec<Vec<String>>, line: &str) -> Option<String> {
+/// path, and that place moved by `edit`, `up` and `top`. Every reading of it
+/// where the place is not sure, the longest first; none where the line only
+/// moves.
+fn from_the_top(place: &mut Place, line: &str) -> Vec<String> {
     let mut w: Vec<&str> = line.split(' ').filter(|w| !w.is_empty()).collect();
-    let mut here = at.clone();
-    let mut moved = false;
+    let mut here = place.clone();
     while let Some(first) = w.first().copied().filter(|f| matches!(*f, "up" | "top")) {
-        moved = true;
         let n = w
             .get(1)
             .and_then(|n| n.parse::<usize>().ok())
             .filter(|_| first == "up");
-        let keep = if first == "top" {
-            0
+        if first == "top" {
+            here = Place::default();
         } else {
-            here.len().saturating_sub(n.unwrap_or(1))
-        };
-        here.truncate(keep);
+            let keep = here.at.len().saturating_sub(n.unwrap_or(1));
+            here.at.truncate(keep);
+            here.unsure = !here.at.is_empty();
+        }
         w.drain(..1 + usize::from(n.is_some()));
     }
     let Some(verb) = w.first().copied() else {
-        if moved {
-            *at = here;
-        }
-        return None;
+        *place = here;
+        return Vec::new();
     };
     if verb == "edit" {
-        here.push(w[1..].iter().map(|s| s.to_string()).collect());
-        *at = here;
-        return None;
+        here.at.extend(w[1..].iter().map(|s| s.to_string()));
+        *place = here;
+        return Vec::new();
     }
-    let path = here.into_iter().flatten();
-    Some(
-        std::iter::once(verb.to_string())
-            .chain(path)
-            .chain(w[1..].iter().map(|s| s.to_string()))
-            .collect::<Vec<_>>()
-            .join(" "),
-    )
+    let least = if here.unsure { 0 } else { here.at.len() };
+    (least..=here.at.len())
+        .rev()
+        .map(|keep| {
+            std::iter::once(verb)
+                .chain(here.at[..keep].iter().map(String::as_str))
+                .chain(w[1..].iter().copied())
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .collect()
 }
 
 /// What only an ASA line can cut off: who may manage it, its failover and
@@ -842,7 +857,7 @@ pub fn assess(platform: Platform, commands: &[String], path: &ManagementPath) ->
     // The FortiOS `config` blocks that are open, the innermost last.
     let mut configs: Vec<String> = Vec::new();
     // Where a Junos or PAN-OS `edit` has gone.
-    let mut at: Vec<Vec<String>> = Vec::new();
+    let mut at = Place::default();
     for raw in commands {
         let indented = margin(raw) > least;
         let typed = raw.trim();
@@ -875,8 +890,17 @@ pub fn assess(platform: Platform, commands: &[String], path: &ManagementPath) ->
             }
             _ if platform.cisco_like() => as_read(typed),
             Platform::Junos | Platform::PanOs => {
-                match from_the_top(&mut at, &in_full(platform, typed)) {
-                    Some(l) => in_full(platform, &l),
+                let readings: Vec<String> = from_the_top(&mut at, &in_full(platform, typed))
+                    .iter()
+                    .map(|l| in_full(platform, l))
+                    .collect();
+                // The one that is held, where any is.
+                let held = readings.iter().find(|l| {
+                    may_cut_management(platform, None, l)
+                        || hard_reason(platform, None, l, path).is_some()
+                });
+                match held.or(readings.first()) {
+                    Some(l) => l.clone(),
                     None => continue,
                 }
             }
@@ -1432,6 +1456,7 @@ mod tests {
             &["config sys int", "edit port1", "set status down"][..],
             &["config system \"interface\"", "edit port1", "set stat down"][..],
             &["config sys admin", "edit x"][..],
+            &["config sy int", "edit port1", "set status down"][..],
         ] {
             assert!(held(Platform::FortiOs, v), "{v:?}");
         }
@@ -1441,6 +1466,13 @@ mod tests {
             &["top deactivate interfaces ge-0/0/0"][..],
             &["edit protocols", "top delete interfaces ge-0/0/0"][..],
             &["delete inter ge-0/0/0"][..],
+            &["edit interfaces ge-0/0/0", "up", "deactivate ge-0/0/0"][..],
+            &[
+                "edit protocols bgp group X",
+                "up 3",
+                "set interfaces ge-0/0/0 disable",
+            ][..],
+            &["wildcard delete interfaces ge-.*"][..],
             &["top delete protocols bgp"][..],
         ] {
             assert!(held(Platform::Junos, v), "{v:?}");

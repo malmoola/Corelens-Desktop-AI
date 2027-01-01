@@ -129,9 +129,11 @@ impl<'s> Wire<'s> {
         out
     }
 
-    /// Whether the prompt the device drew last is a configuration mode's.
+    /// Whether the prompt the device drew last is a configuration mode's: the
+    /// mode in brackets at its end, whatever it is called (`(config-if)#`,
+    /// `(dhcp-config)#`, `(ca-trustpoint)#`, `(cfg-crypto-trans)#`).
     pub fn configuring(&self) -> bool {
-        self.device.stands_at().contains("(config")
+        in_a_mode(self.device.stands_at())
     }
 
     /// [`Wire::run`] with a time limit of its own in place of the session's.
@@ -315,4 +317,34 @@ fn now_ms() -> i64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
         .unwrap_or(0)
+}
+
+/// Whether a prompt ends in a mode's name in brackets.
+fn in_a_mode(prompt: &str) -> bool {
+    prompt
+        .trim_end()
+        .trim_end_matches(['#', '>'])
+        .trim_end()
+        .ends_with(')')
+}
+
+#[cfg(test)]
+mod mode_tests {
+    #[test]
+    fn a_configuration_mode_is_known_whatever_it_is_called() {
+        for p in [
+            "SW1(config)#",
+            "SW1(config-if)# ",
+            "SW1(dhcp-config)#",
+            "SW1(ca-trustpoint)#",
+            "SW1(cfg-crypto-trans)#",
+            "fw/ctx(config)#",
+            "SW1(config-s-x)#",
+        ] {
+            assert!(super::in_a_mode(p), "{p}");
+        }
+        for p in ["SW1#", "SW1>", "fw/ctx/pri/act# "] {
+            assert!(!super::in_a_mode(p), "{p}");
+        }
+    }
 }

@@ -1717,8 +1717,9 @@ pub async fn push(
                     }
                     _ => "configure terminal".to_string(),
                 };
+                let before = cli.configuring();
                 cli.must(&enter).await?;
-                let told = cli.configuring();
+                let told = !before && cli.configuring();
                 for line in commands {
                     if let Err(e) = cli.change_line(line.trim_end(), told).await {
                         let _ = cli.run("end").await;

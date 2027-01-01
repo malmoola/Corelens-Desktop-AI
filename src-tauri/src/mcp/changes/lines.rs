@@ -165,6 +165,7 @@ fn edits(platform: Platform) -> Option<(&'static [&'static str], &'static str)> 
                 "copy",
                 "up",
                 "top",
+                "wildcard",
             ],
             "set, delete, activate, deactivate, edit and the like",
         )),
@@ -297,7 +298,8 @@ pub(super) fn leaves(platform: Platform, commands: &[String]) -> Option<&str> {
     if !platform.cisco_like() {
         return None;
     }
-    const INSIDE: [&str; 9] = [
+    const INSIDE: [&str; 10] = [
+        "key ",
         "address-family",
         "vrf ",
         "topology ",
@@ -324,9 +326,22 @@ pub(super) fn leaves(platform: Platform, commands: &[String]) -> Option<&str> {
             }
             depth -= 1;
         } else if super::diff::opens_block_in(platform.dialect(), &l)
-            || ["management ", "vrf ", "feature-set ", "nve ", "daemon "]
-                .iter()
-                .any(|p| depth == 0 && l.starts_with(p))
+            || [
+                "management ",
+                "vrf ",
+                "feature-set ",
+                "nve ",
+                "daemon ",
+                "vpc domain ",
+                "ip sla ",
+                "flow ",
+                "role name ",
+                "ipv6 dhcp pool ",
+                "zone security ",
+                "bfd-template ",
+            ]
+            .iter()
+            .any(|p| depth == 0 && l.starts_with(p))
             || depth == 0 && holds
         {
             depth = 1;
@@ -594,6 +609,10 @@ mod tests {
         yes(
             Platform::CiscoNxOs,
             &["vpc domain 10", "  peer-switch", "exit", "hostname a"],
+        );
+        yes(
+            Platform::CiscoNxOs,
+            &["vpc domain 10", "peer-switch", "exit", "hostname a"],
         );
         yes(
             Platform::CiscoIos,
