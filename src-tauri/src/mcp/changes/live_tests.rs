@@ -763,6 +763,43 @@ async fn a_locked_vault_proposes_nothing() {
     assert!(lab.dev.asked().is_empty());
 }
 
+/// One approval carries out one change, once: given again it sends nothing,
+/// and it cannot be given to a proposal it was not made for, or with
+/// another project open.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_approval_is_good_for_one_change_once() {
+    let lab = lab().await;
+    let elsewhere = Arc::new(Mutex::new(String::new()));
+    let (_, c) = lab
+        .propose_and(description_on_spare(), |c| {
+            let open = lab
+                .state
+                .open_project
+                .lock()
+                .unwrap()
+                .replace("another".into());
+            *elsewhere.lock().unwrap() =
+                decide_as_operator(&lab.state, &lab.hub, &c.id, vec![0], &[], None).unwrap_err();
+            *lab.state.open_project.lock().unwrap() = open;
+            all(c)
+        })
+        .await;
+    assert!(elsewhere
+        .lock()
+        .unwrap()
+        .contains("other than the one that is open"));
+    assert_eq!(c.status, ChangeStatus::Done, "{c:?}");
+    let (sent, running) = (lab.dev.asked().len(), lab.running_text());
+    for approve in [vec![c.targets[0].seq], Vec::new()] {
+        let said = decide_as_operator(&lab.state, &lab.hub, &c.id, approve, &[], None).unwrap_err();
+        assert!(said.contains("no longer waiting"), "{said}");
+    }
+    assert!(decide_as_operator(&lab.state, &lab.hub, "ch-other", vec![0], &[], None).is_err());
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    assert_eq!(lab.dev.asked().len(), sent);
+    assert_eq!(lab.running_text(), running);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn text_from_a_device_asking_for_a_change_creates_no_proposal() {
     let lab = lab().await;
