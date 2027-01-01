@@ -1081,7 +1081,9 @@ impl Fail {
         match &e {
             E::Status(404, _) => Fail::NotFound(t),
             E::Status(s, _) if *s < 500 => Fail::Refused(t),
-            E::Auth(_) | E::Tls(_) | E::PinMismatch { .. } => Fail::Refused(t),
+            E::Auth(_) | E::Tls(_) | E::PinMismatch { .. } | E::NotApproved { .. } => {
+                Fail::Refused(t)
+            }
             // Only a request that went out is in doubt; the write module
             // says so of every one it sent and had no answer to.
             E::Transport(m) if !m.contains("may or may not") => Fail::Refused(t),
@@ -1147,7 +1149,8 @@ impl Session {
             }
             ApiTarget::Fmc | ApiTarget::Cdfmc => {
                 use corelens_collect::api::{
-                    api_host_for, fmc, fmc_write, pin_id, ApiClient, PinPolicy,
+                    api_host_for, cdfmc_host, conntest, fmc, fmc_write, is_cisco_cloud, pin_id,
+                    ApiClient, AwaitsApproval, PinPolicy,
                 };
                 let host = c
                     .proposal
@@ -1155,17 +1158,45 @@ impl Session {
                     .as_deref()
                     .ok_or("The change names no FMC.")?;
                 let login = crate::vault_commands::api_credentials(state, cred)?;
-                let api_host = api_host_for(host, login.port);
-                let (pin_host, pin_port) = pin_id(&api_host);
-                let known = crate::discovery::load_host_keys(state)?
-                    .lock()
-                    .ok()
-                    .and_then(|k| k.known(&pin_host, pin_port));
-                let Some(fingerprint) = known else {
-                    return Err(format!("{api_host}'s certificate is not pinned yet: Corelens changes only an FMC it has read before. Read it once (a collection through it), then approve again."));
+                let (api_host, policy) = if c.proposal.target == ApiTarget::Cdfmc {
+                    // A public site: one of Cisco's own hosts, its certificate
+                    // checked as any browser would. No kept fingerprint counts.
+                    let cloud = cdfmc_host(host)
+                        .or_else(|| is_cisco_cloud(host).then_some(host))
+                        .ok_or_else(|| {
+                            format!("{host} is not one of Cisco's hosts for the cloud-delivered FMC, so nothing was sent.")
+                        })?;
+                    (cloud.to_string(), PinPolicy::PublicCa)
+                } else {
+                    let api_host = api_host_for(host, login.port);
+                    let (pin_host, pin_port) = pin_id(&api_host);
+                    let known = crate::discovery::load_host_keys(state)?
+                        .lock()
+                        .ok()
+                        .and_then(|k| k.known(&pin_host, pin_port));
+                    let Some(fingerprint) = known else {
+                        // Its certificate is read, with nothing sent, so that
+                        // there is one for the person to look at.
+                        let certificate = conntest::reach(&api_host, conntest::REACH_TIMEOUT)
+                            .await
+                            .map_err(|u| u.message)?;
+                        crate::api_certificates::wait_for(
+                            state,
+                            &project
+                                .map(str::to_string)
+                                .or_else(|| crate::commands::open_project(state))
+                                .unwrap_or_default(),
+                            &AwaitsApproval {
+                                host: pin_host,
+                                port: pin_port,
+                                certificate,
+                            },
+                        );
+                        return Err(format!("{api_host}'s certificate has not been approved yet, so nothing was sent. Check its fingerprint and approve it in the project's Settings, Host keys, then approve this change again."));
+                    };
+                    (api_host, PinPolicy::Pinned(fingerprint))
                 };
-                let client = ApiClient::new(&api_host, PinPolicy::Pinned(fingerprint), 60)
-                    .map_err(|e| e.to_string())?;
+                let client = ApiClient::new(&api_host, policy, 60).map_err(|e| e.to_string())?;
                 crate::vault_commands::note_use(state, project, cred, "API change", &api_host);
                 let auth = if c.proposal.target == ApiTarget::Fmc {
                     fmc_write::Auth::Token(

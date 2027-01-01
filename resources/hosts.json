@@ -125,6 +125,10 @@
   ],
   "ignore": [
     {
+      "hosts": ["security.cisco.com", "cdo.cisco.com", "defenseorchestrator.com", "defenseorchestrator.eu"],
+      "why": "The domains Cisco's cloud managers are under. An address the person gives is compared with them, so that a cloud manager's certificate is always checked against the public authorities; these names themselves are never contacted."
+    },
+    {
       "hosts": ["apiconsole.cisco.com"],
       "why": "Named in the instructions for creating a Cisco API client: the person opens it in a browser; the application never contacts it."
     },

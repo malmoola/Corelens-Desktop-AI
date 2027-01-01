@@ -1,9 +1,14 @@
-//! Certificate pinning, the SSH host-key way. A firewall's management
-//! interface almost always presents a self-signed certificate, so the
-//! public roots prove nothing about it. What can be proved is that it is
-//! the same certificate as last time: the SHA-256 of the leaf is recorded
-//! on first sight and must match after that. A mismatch fails the
-//! handshake, so the token is never sent to the new certificate.
+//! How a server's certificate is judged before a login or a token is sent.
+//!
+//! A firewall's management interface almost always presents a self-signed
+//! certificate, so the public roots prove nothing about it. What can be
+//! proved is that it is the certificate the person approved: its SHA-256 is
+//! shown to them on first contact, kept once they approve it, and must match
+//! after that. A certificate nobody has approved, or another than the one
+//! kept, fails the handshake, so nothing is ever sent to it.
+//!
+//! A vendor's cloud is a public site and is checked as one: a public
+//! authority signed the certificate, for that very host name.
 
 use std::sync::{Arc, Mutex};
 
@@ -13,17 +18,25 @@ use rustls::{DigitallySignedStruct, SignatureScheme};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PinPolicy {
-    /// First sight: accept whatever is presented and record it.
-    TrustOnFirstUse,
+    /// None approved yet: the certificate is read, so that it can be shown,
+    /// and the handshake fails. Nothing is sent.
+    Unapproved,
     /// A known fingerprint (lower-case hex SHA-256 of the DER leaf); anything else fails.
     Pinned(String),
+    /// A certificate a public authority signed for the host's name, as a
+    /// browser checks it. No fingerprint is kept or compared.
+    PublicCa,
 }
 
 #[derive(Debug)]
 pub struct CertPin {
     policy: PinPolicy,
-    seen: Mutex<Option<String>>,
+    seen: Mutex<Option<Vec<u8>>>,
 }
+
+/// What the error of a refused handshake begins with, where no certificate
+/// was approved. [`super::transport`] reads it back.
+pub(super) const NOT_APPROVED: &str = "certificate not approved: presented ";
 
 impl CertPin {
     pub fn new(policy: PinPolicy) -> CertPin {
@@ -36,7 +49,14 @@ impl CertPin {
         &self.policy
     }
     pub fn seen(&self) -> Option<String> {
-        self.seen.lock().unwrap().clone()
+        self.seen_der().map(|der| CertPin::fingerprint(&der))
+    }
+    /// The certificate itself, as presented.
+    pub fn seen_der(&self) -> Option<Vec<u8>> {
+        self.seen.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+    fn saw(&self, der: &[u8]) {
+        *self.seen.lock().unwrap_or_else(|e| e.into_inner()) = Some(der.to_vec());
     }
     pub fn fingerprint(der: &[u8]) -> String {
         corelens_wire::tls::fingerprint(der)
@@ -54,13 +74,13 @@ impl ServerCertVerifier for CertPin {
     ) -> Result<ServerCertVerified, rustls::Error> {
         let fp = CertPin::fingerprint(end_entity.as_ref());
         match &self.policy {
-            PinPolicy::TrustOnFirstUse => {
-                *self.seen.lock().unwrap() = Some(fp);
-                Ok(ServerCertVerified::assertion())
+            PinPolicy::Unapproved => {
+                self.saw(end_entity.as_ref());
+                Err(rustls::Error::General(format!("{NOT_APPROVED}{fp}")))
             }
             PinPolicy::Pinned(want) => {
                 if want.eq_ignore_ascii_case(&fp) {
-                    *self.seen.lock().unwrap() = Some(fp);
+                    self.saw(end_entity.as_ref());
                     Ok(ServerCertVerified::assertion())
                 } else {
                     Err(rustls::Error::General(format!(
@@ -68,6 +88,10 @@ impl ServerCertVerifier for CertPin {
                     )))
                 }
             }
+            // `client_config` gives this policy the public roots instead.
+            PinPolicy::PublicCa => Err(rustls::Error::General(
+                "a public certificate is checked against the public roots".into(),
+            )),
         }
     }
 
@@ -96,12 +120,20 @@ impl ServerCertVerifier for CertPin {
 
 pub fn client_config(pin: Arc<CertPin>) -> rustls::ClientConfig {
     let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-    let mut config = rustls::ClientConfig::builder_with_provider(provider)
+    let builder = rustls::ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
-        .expect("the default protocol versions")
-        .dangerous()
-        .with_custom_certificate_verifier(pin)
-        .with_no_client_auth();
+        .expect("the default protocol versions");
+    let mut config = if *pin.policy_ref() == PinPolicy::PublicCa {
+        let roots = rustls::RootCertStore {
+            roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
+        };
+        builder.with_root_certificates(roots).with_no_client_auth()
+    } else {
+        builder
+            .dangerous()
+            .with_custom_certificate_verifier(pin)
+            .with_no_client_auth()
+    };
     config.alpn_protocols = vec![b"http/1.1".to_vec()];
     config
 }

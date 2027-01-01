@@ -3346,7 +3346,7 @@ export type ManagerConnectionTest = {
   failedAt: 'dns' | 'tcp' | 'tls' | null;
   reachMessage: string | null;
   certificate: ManagerCertificate | null;
-  certificateState: 'kept' | 'trusted' | 'new' | 'changed' | null;
+  certificateState: 'kept' | 'trusted' | 'new' | 'changed' | 'public' | null;
   keptFingerprint: string | null;
   /** The login waits until the certificate shown is trusted. */
   needsTrust: boolean;
@@ -3360,6 +3360,9 @@ export type ManagerConnectionTest = {
   testedMs: number;
   pinned: boolean;
 };
+
+/** A device API's certificate that waits for the person's approval. */
+export type WaitingCertificate = { kind: 'api' | 'windows'; host: string; port: number; certificate: ManagerCertificate };
 
 export type CredentialSummary = {
   id: string;
@@ -5831,6 +5834,15 @@ export const ipc = {
   },
   forgetHostKey(host: string, port: number) {
     return invoke<boolean>('forget_host_key', { host, port });
+  },
+
+  /** Certificates of device APIs met for the first time, which no login is
+   *  sent to until the person approves them. */
+  apiCertificatesWaiting() {
+    return isDesktop ? invoke<WaitingCertificate[]>('api_certificates_waiting') : Promise.resolve([]);
+  },
+  apiCertificateDecide(c: WaitingCertificate, approve: boolean) {
+    return invoke<void>('api_certificate_decide', { kind: c.kind, host: c.host, port: c.port, fingerprint: c.certificate.fingerprint, approve });
   },
 
   /** Subscribe to engine samples and transitions. */

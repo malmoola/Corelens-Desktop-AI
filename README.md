@@ -256,7 +256,7 @@ more useful than a blanket "nothing leaves the machine", which would be false:
 | `traceroute` | Only when you click Traceroute | The target you chose |
 | SSH | Only when you start a crawl, a backup, **Compare with the device now** on one of a device's backups, a Tracert from a device, a Path check or Path-Trace check from a device, an SSH tab, **Get device info**, **Read now** in a device's **Neighbours**, or **Fill in drawn links from the devices** | Only the devices you listed — for the last three, the one device you clicked, or the devices drawn on the page, and never an address one of them reports |
 | A serial port of this computer | Only when you press **Console** | The console cable plugged into it. Not network traffic at all; nothing is sent until you type |
-| HTTPS to a device's own API | Only when you pick a saved API login for a run | That device (or its FMC), on the port saved with the login; the certificate is pinned on first use |
+| HTTPS to a device's own API | Only when you pick a saved API login for a run | That device (or its FMC), on the port saved with the login; its certificate is shown to you first, and no login is sent until you approve it |
 | HTTPS to the Meraki Dashboard | Only when you start a Meraki backup, health check or discovery with your own key | `api.meraki.com` and its regional hosts, nothing else |
 | SNMP (read-only) | Only during a crawl, and only if you supply SNMP credentials | Only the devices you listed |
 | SNMP write (one row in Cisco's configuration-copy table) | Only when a backup's **Ask Cisco devices to send their configuration over SNMP** tick is on, with a read-write credential you chose | Only the devices you selected; the device then sends the file to the SFTP server you named in Settings |

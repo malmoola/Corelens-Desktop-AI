@@ -150,6 +150,8 @@
     discard_vault: [],
     export_vault: ["ids"],
     forget_host_key: ["host", "port"],
+    api_certificates_waiting: [],
+    api_certificate_decide: ["kind", "host", "port", "fingerprint", "approve"],
     forget_vault_key: [],
     get_settings: ["projectId"],
     import_drawio: ["path"],

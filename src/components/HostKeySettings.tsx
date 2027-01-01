@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react';
 import { ipc, isDesktop, type HostKeyRow } from '../lib/ipc';
 import { t } from '../i18n';
 import { confirmInApp } from '../lib/ask';
+import { ApiCertificates } from './ApiCertificates';
 import { useSectionShown } from './settingsSection';
 
 /**
@@ -62,6 +63,7 @@ export function HostKeySettings() {
   return (
     <section className="cv-hostkeys">
       <h2>{t('hostKeySettings.sshHostKeys')}</h2>
+      <ApiCertificates watch={shown} onApproved={refresh} />
 
       {keys.length === 0 ? (
         <p className="cv-help">

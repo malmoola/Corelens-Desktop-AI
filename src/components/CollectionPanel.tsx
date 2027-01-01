@@ -21,6 +21,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 
 import { t } from '../i18n';
+import { ApiCertificates } from './ApiCertificates';
 import { capabilityName, columnName, commandStatus, gateName, linkKindName, parserName, platformName, roleName, skippedReason, tableName, verifiedName } from '../lib/discoveryNames';
 import { runName, runNameOf } from '../lib/runName';
 import { runTime } from '../lib/lastRun';
@@ -253,6 +254,7 @@ export function CollectionPanel({ busy, onCollectAgain, againNote, setAgainNote,
           <ul className="cv-collect-live" ref={liveList}>{live.map((l, i) => <li key={i}>{l}</li>)}</ul>
         </section>
       )}
+      <ApiCertificates watch={`${projectId ?? ''}|${runsKey}`} />
       {/* The run timeline is where a run is chosen, for everything below
           it; "Collect again" acts on the run chosen there. */}
       {projectId && (

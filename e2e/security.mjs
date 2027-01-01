@@ -56,6 +56,12 @@ await page.addInitScript(({ p }) => {
         { host: "tls:192.0.2.10:443", fingerprint: "SHA256:fixture-tls" },
         { host: "[2001:db8::10]:22", fingerprint: "SHA256:fixture-v6" },
       ]);
+      // A device API met for the first time: no login goes to it until approved.
+      if (cmd === "api_certificates_waiting") return Promise.resolve(window.__waiting ?? []);
+      if (cmd === "api_certificate_decide") {
+        window.__waiting = (window.__waiting ?? []).filter((w) => w.host !== args.host);
+        return Promise.resolve();
+      }
       if (cmd === "forget_host_key") return Promise.resolve(args.host !== "192.0.2.10:22" ? args.host.startsWith("tls:192.0.2.10:443") || args.host === "[2001:db8::10]:22" : true);
       const meta = { id: p.meta.id, name: p.meta.name, customer: "", site: "", ticket: "", engineer: "", description: "", created_at: p.meta.createdAt, updated_at: p.meta.updatedAt, archived: false };
       if (cmd === "list_projects") return Promise.resolve([meta]);
@@ -306,6 +312,26 @@ check("and its host keys have a section of their own", (await page.locator('[dat
     check(`Forget on ${id} asks for that row`, asked?.host === id, JSON.stringify(asked));
     check("and says so because it was removed", new RegExp(`Forgot ${id.replace(/[[\]]/g, "\\$&")}`).test(await keys.innerText()), (await keys.innerText()).slice(-160));
   }
+  // Certificates that wait are shown by fingerprint, and only the button
+  // pressed decides, about the certificate shown.
+  check("nothing about waiting certificates while none waits", (await page.locator('[data-region="api-certificates"]').count()) === 0);
+  const waits = (host, fingerprint) => ({ kind: "api", host, port: 443, certificate: { fingerprint, subject: "CN=fw1.example.net", issuer: "CN=fw1.example.net", validFrom: "2026-01-01 00:00 UTC", validUntil: "2030-01-01 00:00 UTC", expired: false } });
+  await page.evaluate((w) => { window.__waiting = w; }, [waits("192.0.2.40", "aa".repeat(32)), waits("192.0.2.41", "bb".repeat(32))]);
+  await openSettingsSection(page, "credentials");
+  await openSettingsSection(page, "hostkeys");
+  await settle(page);
+  const waiting = page.locator('[data-region="api-certificates"]');
+  check("a device API's first certificate is shown with its fingerprint", (await waiting.innerText().catch(() => "")).includes("aa".repeat(32)) && /No login was sent/.test(await waiting.innerText().catch(() => "")));
+  check("showing it approves nothing", (await calls("api_certificate_decide")).length === 0);
+  await waiting.locator('tr[data-host="192.0.2.40"] [data-action="api-certificate-approve"]').click();
+  await settle(page);
+  const yes = (await calls("api_certificate_decide")).at(-1)?.args;
+  check("Approve names that address and the fingerprint shown", yes?.kind === "api" && yes?.host === "192.0.2.40" && yes?.port === 443 && yes?.fingerprint === "aa".repeat(32) && yes?.approve === true, JSON.stringify(yes));
+  await waiting.locator('tr[data-host="192.0.2.41"] [data-action="api-certificate-refuse"]').click();
+  await settle(page);
+  const no = (await calls("api_certificate_decide")).at(-1)?.args;
+  check("Do not approve says no for the other", no?.host === "192.0.2.41" && no?.approve === false, JSON.stringify(no));
+  check("and neither waits any more", (await waiting.locator("tbody tr").count()) === 0);
   // A row the backend did not find is not called forgotten.
   await page.evaluate(() => { const was = window.__TAURI_INTERNALS__.invoke; window.__TAURI_INTERNALS__.invoke = (cmd, args) => (cmd === "forget_host_key" ? Promise.resolve(false) : was(cmd, args)); });
   await keys.locator("tr", { hasText: "192.0.2.10:22" }).first().getByRole("button").click();

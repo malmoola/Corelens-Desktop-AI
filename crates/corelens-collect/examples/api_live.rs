@@ -36,7 +36,11 @@ async fn main() {
             ApiKind::Rest
         },
     };
-    let run = run_device(&catalog, host, &login, PinPolicy::TrustOnFirstUse).await;
+    // First contact shows the certificate and sends nothing; given back in
+    // CORELENS_API_FINGERPRINT, it is approved.
+    let policy =
+        std::env::var("CORELENS_API_FINGERPRINT").map_or(PinPolicy::Unapproved, PinPolicy::Pinned);
+    let run = run_device(&catalog, host, &login, policy).await;
     println!("certificate {}", run.fingerprint.as_deref().unwrap_or("-"));
     for r in &run.results {
         println!(
