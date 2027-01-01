@@ -129,6 +129,11 @@ impl<'s> Wire<'s> {
         out
     }
 
+    /// Whether the prompt the device drew last is a configuration mode's.
+    pub fn configuring(&self) -> bool {
+        self.device.stands_at().contains("(config")
+    }
+
     /// [`Wire::run`] with a time limit of its own in place of the session's.
     pub async fn run_within(&mut self, command: &str, limit: Duration) -> Result<String, SshError> {
         let at = now_ms();

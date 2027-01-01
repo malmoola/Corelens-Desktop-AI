@@ -161,7 +161,7 @@ pub fn normalise(platform: Platform, commands: &[String]) -> Result<Vec<String>,
     }
     not_an_alias(
         &out,
-        &verify::aliases(platform, out.iter().map(String::as_str)),
+        &verify::configuration_aliases(platform, out.iter().map(String::as_str)),
     )?;
     if out.is_empty() {
         return Err("There are no configuration lines to propose.".into());
@@ -576,7 +576,7 @@ pub(super) async fn plan_target(
                 platform::fortios_revert_refused(timeout)
             )),
             _ => normalise(s.platform, &item.commands).and_then(|c| {
-                let aliases = verify::aliases(s.platform, running.lines());
+                let aliases = verify::configuration_aliases(s.platform, running.lines());
                 not_an_alias(&c, &aliases)?;
                 Ok((running, c))
             }),

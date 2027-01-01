@@ -58,6 +58,9 @@ fn more_acts(platform: Platform) -> &'static [(&'static str, usize)] {
             ("move", 3),
             ("checkpoint", 4),
             ("rollback", 4),
+            ("install", 4),
+            ("kill", 4),
+            ("tar", 3),
         ],
         Platform::AristaEos => &[
             ("commit", 4),
@@ -93,6 +96,18 @@ pub(super) fn acts(platform: Platform, line: &str) -> Option<&'static str> {
     let mut words = l.split_whitespace();
     let first = words.next()?;
     let second = words.next();
+    // Settings that begin with a word that acts elsewhere.
+    match (platform, first, second) {
+        (Platform::CiscoAsa, "terminal", Some("width"))
+        | (Platform::ArubaOsCx, "checkpoint", Some("post-configuration"))
+        | (Platform::CiscoNxOs, "install", Some("feature-set")) => return None,
+        _ => {}
+    }
+    if platform == Platform::CiscoNxOs && is(first, "system", 3) {
+        return second
+            .is_some_and(|w| is(w, "switchover", 2))
+            .then_some("system switchover");
+    }
     // `sh` alone is `shutdown`; with more after it, it reads.
     if first == "sh" && second.is_some() {
         return Some("show");
@@ -195,7 +210,8 @@ pub(super) fn refused(platform: Platform, line: &str) -> Option<String> {
     if let Some(verb) = acts(platform, line) {
         return Some(format!("{verb} runs as a privileged command from configuration mode on this platform, outside every check of what a change writes. Propose only configuration lines; a save is its own approval (propose_save_config)"));
     }
-    if first == "do" {
+    // `do-exec` is the same under another name.
+    if first == "do" || first.starts_with("do-") {
         return Some("it runs a command from configuration mode".into());
     }
     alias(platform, &words)
@@ -294,7 +310,13 @@ pub(super) fn leaves(platform: Platform, commands: &[String]) -> Option<&str> {
     ];
     let mut depth = 0u8;
     // Not the `quit` that ends a certificate typed in.
-    for c in super::diff::configuration_lines(commands) {
+    let lines = super::diff::configuration_lines(commands);
+    let margin = |l: &str| l.len() - l.trim_start().len();
+    for (i, c) in lines.iter().enumerate() {
+        let c: &str = c;
+        // A line with others set in under it opens a block, whatever it is.
+        // Where that is not so, the device's prompt says so as it is typed.
+        let holds = lines.get(i + 1).is_some_and(|n| margin(n) > margin(c));
         let l = c.trim().to_ascii_lowercase();
         if is(&l, "exit", 2) || is(&l, "quit", 2) {
             if depth == 0 {
@@ -305,9 +327,10 @@ pub(super) fn leaves(platform: Platform, commands: &[String]) -> Option<&str> {
             || ["management ", "vrf ", "feature-set ", "nve ", "daemon "]
                 .iter()
                 .any(|p| depth == 0 && l.starts_with(p))
+            || depth == 0 && holds
         {
             depth = 1;
-        } else if depth > 0 && INSIDE.iter().any(|p| l.starts_with(p)) {
+        } else if depth > 0 && (holds || INSIDE.iter().any(|p| l.starts_with(p))) {
             depth = (depth + 1).min(3);
         } else if l == "exit-address-family" {
             depth = 1;
@@ -544,6 +567,47 @@ mod tests {
             &[
                 "set deviceconfig system hostname a",
                 "delete shared address x",
+            ],
+        );
+    }
+
+    #[test]
+    fn a_privileged_command_under_another_name_is_refused() {
+        for l in ["do-exec write erase", "do-e reload"] {
+            no(Platform::CiscoIos, &[l]);
+        }
+        for l in [
+            "system switchover",
+            "sys switcho",
+            "install all nxos bootflash:x",
+        ] {
+            no(Platform::CiscoNxOs, &[l]);
+        }
+        yes(Platform::CiscoNxOs, &["install feature-set fabricpath"]);
+        yes(Platform::CiscoNxOs, &["system jumbomtu 9216"]);
+        yes(Platform::CiscoAsa, &["terminal width 511"]);
+        yes(Platform::ArubaOsCx, &["checkpoint post-configuration"]);
+    }
+
+    #[test]
+    fn a_block_this_file_does_not_name_may_be_left() {
+        yes(
+            Platform::CiscoNxOs,
+            &["vpc domain 10", "  peer-switch", "exit", "hostname a"],
+        );
+        yes(
+            Platform::CiscoIos,
+            &["ip sla 10", " icmp-echo 192.0.2.1", "exit", "hostname a"],
+        );
+        yes(
+            Platform::CiscoIos,
+            &[
+                "key chain K",
+                " key 1",
+                "  key-string 7 FAKE",
+                " exit",
+                "exit",
+                "hostname a",
             ],
         );
     }
