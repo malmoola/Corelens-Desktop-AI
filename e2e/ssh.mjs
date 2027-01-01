@@ -353,6 +353,66 @@ check("as typed, with the Enter as a carriage return and nothing added",
   sent.map((s) => s.text).join("") === "show ip int brief\r",
   JSON.stringify(sent.map((s) => s.text).join("")));
 
+// ------------------------------- what a hostile device writes stays output
+//
+// A terminal answers some sequences by itself (what it is, where the cursor
+// stands), and those answers go to the device as if typed. None may carry a
+// word the device chose or an Enter, which would run a command as the person
+// logged in; and nothing it writes reaches the clipboard, the window's name
+// or another page.
+{
+  const was = await st(() => {
+    window.__copied = [];
+    window.__went = [];
+    window.__sent.length = 0;
+    const before = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+    window.__clipboardWas = before ?? null;
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: {
+      writeText: (x) => { window.__copied.push(x); return Promise.resolve(); },
+      readText: () => { window.__copied.push("read"); return Promise.resolve("secret from the clipboard"); },
+    } });
+    window.__openWas = window.open;
+    window.open = (...a) => { window.__went.push(a); return null; };
+    return { title: document.title, href: location.href };
+  });
+  const E = "\x1b";
+  const ST = `${E}\\`;
+  const word = "reload-now";
+  const hostile = [
+    `${E}]52;c;${Buffer.from(word).toString("base64")}\x07`,   // write the clipboard
+    `${E}]52;c;?\x07`,                                          // read it
+    `${E}]0;${word}\r\n\x07${E}[21t${E}[20t`,                   // name the window, then ask for the name
+    `${E}]2;${word}${ST}${E}[>2t${E}[21t`,
+    `${E}P$q${word}\r${ST}`,                                    // ask for a setting nobody has
+    `${E}P+q${Buffer.from(word).toString("hex")}${ST}`,
+    `${E}]4;1;${word}${ST}${E}]4;1;?${ST}`,
+    `${E}]10;?${ST}${E}]11;?${ST}`,
+    `${E}[c${E}[>c${E}[=c${E}[5n${E}[6n${E}[?6n${E}Z${E}[x`,    // what are you, where are you
+    `${E}]8;;javascript:window.__went.push('js')${ST}${word}${E}]8;;${ST}`,
+    `${E}]1337;File=name=eA==;inline=1:eA==\x07${E}_${word}${ST}${E}^${word}${ST}`,
+    "\x05\x07",                                                 // who are you, and a bell
+    `<img src=x onerror="window.__went.push('html')">`,
+  ];
+  await st((all) => { for (const x of all) window.__fromDevice("ssh-1", x); }, hostile);
+  await settle(page);
+  const answered = (await st(() => window.__sent)).map((x) => x.text).join("");
+  check("nothing the terminal answers by itself holds an Enter or a word of the device's",
+    !/[\r\n]/.test(answered) && !answered.includes("reload") && !answered.includes("secret"), JSON.stringify(answered));
+  const after = await st(() => ({ copied: window.__copied, went: window.__went, title: document.title, href: location.href }));
+  check("a device neither reads nor writes the clipboard", after.copied.length === 0, JSON.stringify(after.copied));
+  check("and neither renames the window nor opens or runs anything",
+    after.title === was.title && after.href === was.href && after.went.length === 0, JSON.stringify(after));
+  // Left as a device leaves it that ends well, for what follows.
+  await st((reset) => {
+    window.open = window.__openWas;
+    if (window.__clipboardWas) Object.defineProperty(navigator, "clipboard", window.__clipboardWas);
+    else delete navigator.clipboard;
+    window.__fromDevice("ssh-1", reset);
+    window.__sent.length = 0;
+  }, `${E}[0m\r\n`);
+  await settle(page);
+}
+
 // --------------------------------------------------- a second session
 
 await rightClick("ACCESS-SW7");

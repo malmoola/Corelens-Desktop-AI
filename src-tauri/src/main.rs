@@ -18,6 +18,8 @@ mod metafile;
 mod page_endings;
 mod pdf;
 mod ratelimit;
+#[cfg(test)]
+mod released_data;
 mod shapeconv;
 #[cfg(test)]
 mod source_scan;
