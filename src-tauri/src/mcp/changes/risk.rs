@@ -123,6 +123,14 @@ fn words(line: &str) -> Vec<String> {
 /// too much into a line asks for a name it did not need, which is the side
 /// to err on.
 const KEYWORDS: &[&str] = &[
+    "event manager applet",
+    "kron occurrence",
+    "kron policy-list",
+    "scheduler job",
+    "scheduler schedule",
+    "event-handler",
+    "daemon",
+    "ip access-group",
     "interface range",
     "line vty",
     "line console",
@@ -372,6 +380,32 @@ fn hard_reason(
     {
         return Some("This erases files or the configuration itself; what is lost cannot be put back from Corelens.".into());
     }
+    // What is run later, or when something happens: the lines inside are
+    // commands, and run as the device's own.
+    const LATER: [&str; 8] = [
+        "event manager",
+        "kron ",
+        "scheduler ",
+        "schedule ",
+        "event-handler",
+        "daemon",
+        "action ",
+        "cli ",
+    ];
+    let runs_later = |t: &str| LATER[..6].iter().any(|p| t.starts_with(p));
+    if runs_later(&bare)
+        || block.is_some_and(|b| {
+            let b = b.to_ascii_lowercase();
+            runs_later(b.trim_start_matches("no "))
+        })
+        || LATER[6..].iter().any(|p| bare.starts_with(p)) && l.contains("command")
+        || l.contains("event-options")
+        || l.contains("system scripts")
+        || l.contains("config system automation-action")
+        || l.contains("config system auto-script")
+    {
+        return Some("This has the device run commands by itself, later or when something happens; they run with full rights, after this change is checked and settled.".into());
+    }
     if bare.starts_with("debug") || starts("diagnose debug") {
         return Some("Debugging can load the CPU until the device stops answering, and stays on until it is turned off.".into());
     }
@@ -529,6 +563,50 @@ fn hard_reason(
     None
 }
 
+/// Whether a line takes an interface down, away or off its address on a
+/// platform whose management interface is not read from its configuration
+/// ([`ManagementPath`] is filled for the Cisco-style ones): any of them may
+/// be the one Corelens reaches the device on. `inside` is the FortiOS
+/// `config` the line stands in.
+fn may_cut_management(platform: Platform, inside: Option<&str>, line: &str) -> bool {
+    let l = line.trim().to_ascii_lowercase();
+    let starts = |p: &str| l.starts_with(p);
+    match platform {
+        Platform::Junos => {
+            starts("delete interfaces")
+                || starts("deactivate interfaces")
+                || starts("set interfaces") && l.ends_with(" disable")
+                || starts("wildcard ") && l.contains("interfaces")
+        }
+        Platform::FortiOs => {
+            inside == Some("config system interface")
+                && (l == "set status down"
+                    || [
+                        "set ip ",
+                        "unset ip",
+                        "unset status",
+                        "set vdom ",
+                        "set mode ",
+                        "delete ",
+                        "purge",
+                    ]
+                    .iter()
+                    .any(|p| starts(p)))
+        }
+        Platform::PanOs => {
+            starts("delete network interface")
+                || starts("set network interface") && l.ends_with("link-state down")
+        }
+        Platform::CiscoIosXr => {
+            l == "shutdown"
+                || starts("interface ") && l.ends_with(" shutdown")
+                || starts("no interface ")
+                || starts("no ipv4 address")
+        }
+        _ => false,
+    }
+}
+
 /// What only an ASA line can cut off: who may manage it, its failover and
 /// context mode, its default route.
 fn asa_hard_reason(bare: &str, w: &[String]) -> Option<String> {
@@ -624,10 +702,28 @@ pub fn assess(platform: Platform, commands: &[String], path: &ManagementPath) ->
         .map(|c| margin(c))
         .min()
         .unwrap_or(0);
+    // The FortiOS `config` blocks that are open, the innermost last.
+    let mut configs: Vec<String> = Vec::new();
     for raw in commands {
         let indented = margin(raw) > least;
         let typed = raw.trim();
         if typed.is_empty() || typed == "!" {
+            continue;
+        }
+        if platform == Platform::FortiOs {
+            let words = typed.to_ascii_lowercase();
+            let words = words.split_whitespace().collect::<Vec<_>>().join(" ");
+            if words.starts_with("config ") {
+                configs.push(words);
+            } else if words == "end" {
+                configs.pop();
+            }
+        }
+        if may_cut_management(platform, configs.last().map(String::as_str), typed) {
+            hard_blocks.push(HardBlock {
+                command: typed.to_string(),
+                risk: "This takes an interface down, away or off its address, and on this platform Corelens does not work out which interface carries the address it reaches the device on: it may be this one.".into(),
+            });
             continue;
         }
         // Judged as the device reads it; shown, and sent, as it was proposed.
@@ -1078,5 +1174,93 @@ mod tests {
             &path(),
         );
         assert_eq!(m.class, Class::Medium);
+    }
+
+    #[test]
+    fn what_runs_later_is_a_hard_block() {
+        for v in [
+            &[
+                "event manager applet HEALTH",
+                " event timer countdown time 600",
+                " action 2.0 cli command \"reload\"",
+            ][..],
+            &["kron policy-list P", " cli reload"][..],
+            &["event man app X", " action 1.0 cli command \"enable\""][..],
+        ] {
+            assert!(!blocked(v).is_empty(), "{v:?}");
+        }
+        let junos = assess(
+            Platform::Junos,
+            &cmds(&["set event-options policy P then execute-commands commands \"request system reboot\""]),
+            &ManagementPath::default(),
+        );
+        assert!(!junos.hard_blocks.is_empty());
+    }
+
+    #[test]
+    fn an_interface_down_is_a_hard_block_where_the_management_one_is_not_known() {
+        let held = |p: Platform, v: &[&str]| {
+            assess(
+                p,
+                &cmds(v),
+                &ManagementPath {
+                    address: "192.0.2.10".into(),
+                    ..Default::default()
+                },
+            )
+            .hard_blocks
+            .len()
+        };
+        assert_eq!(
+            held(Platform::Junos, &["set interfaces ge-0/0/0 disable"]),
+            1
+        );
+        assert_eq!(
+            held(
+                Platform::Junos,
+                &["set interfaces ge-0/0/0 description \"to core\""]
+            ),
+            0
+        );
+        assert_eq!(
+            held(
+                Platform::FortiOs,
+                &[
+                    "config system interface",
+                    "edit port1",
+                    "set status down",
+                    "next",
+                    "end"
+                ]
+            ),
+            1
+        );
+        assert_eq!(
+            held(
+                Platform::FortiOs,
+                &[
+                    "config system interface",
+                    "edit port1",
+                    "set alias \"x\"",
+                    "next",
+                    "end"
+                ]
+            ),
+            0
+        );
+        assert_eq!(
+            held(
+                Platform::CiscoIosXr,
+                &["interface GigabitEthernet0/0/0/1", " shutdown"]
+            ),
+            1
+        );
+        assert_eq!(
+            held(
+                Platform::CiscoIosXr,
+                &["interface GigabitEthernet0/0/0/1", " no shutdown"]
+            ),
+            0
+        );
     }
 }

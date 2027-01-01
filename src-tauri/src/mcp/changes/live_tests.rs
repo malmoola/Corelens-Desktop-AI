@@ -632,22 +632,21 @@ async fn a_hard_block_needs_the_device_name_typed_and_says_why() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_reload_is_held_back_and_could_never_run_from_configuration_mode() {
     let lab = lab().await;
-    let (_, c) = lab
-        .propose_and(
-            json!({ "target": "SW1", "commands": ["reload"], "reason": "test" }),
-            |_| (Vec::new(), Vec::new()),
-        )
-        .await;
-    let t = &c.targets[0];
-    assert!(
-        t.assessment
-            .hard_blocks
-            .iter()
-            .any(|h| h.risk.contains("restarts")),
-        "{:?}",
-        t.assessment
-    );
-    assert_eq!(c.status, ChangeStatus::Denied);
+    for reload in ["reload", "rel in 5"] {
+        let refused = lab
+            .call(
+                "propose_config_change",
+                json!({ "target": "SW1", "commands": [reload], "reason": "test" }),
+            )
+            .await;
+        assert!(
+            refused.is_error && refused.text.contains("reload runs as a privileged command"),
+            "{}",
+            refused.text
+        );
+    }
+    assert!(lab.shown.lock().unwrap().is_empty(), "nothing was proposed");
+    assert!(!lab.dev.asked().iter().any(|a| a.starts_with("rel")));
 }
 
 #[tokio::test(flavor = "multi_thread")]

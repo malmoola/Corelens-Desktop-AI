@@ -114,6 +114,11 @@ fn refusal(command: &str) -> Option<String> {
     if first == "save" || (execute && is(at(1), "cfg", 2) && is(at(2), "save", 1)) {
         return Some(SAVES.into());
     }
+    // What prints a credential it has just made would give it to whoever
+    // proposed the command.
+    if execute && is(at(1), "api-user", 3) && is(at(2), "generate-key", 1) {
+        return Some("it makes an administrator's API key and prints it, and the reply goes back to whoever proposed this: make the key on the device yourself".into());
+    }
     // The part of a configuration FortiOS loads from a file, or a script of
     // its lines.
     let restores = execute
@@ -245,6 +250,15 @@ fn normalise_commands(commands: &[String]) -> Result<Vec<String>, String> {
         .all(|c| chat::precheck(&chat::written_out(c)).is_ok())
     {
         return Err("These commands only read, and a read needs no proposal: send each with run_show_command.".into());
+    }
+    // A read beside them is typed as it stands and its reply goes back: a
+    // filter in it would pick lines before their secrets are masked, and a
+    // structured form would hide them from the masking.
+    if let Some(c) = out
+        .iter()
+        .find(|c| c.contains('|') && chat::precheck(&chat::written_out(c)).is_ok())
+    {
+        return Err(format!("`{}` was refused: a read beside commands that act is given without a filter or an output form after `|`. Leave the `|` out, or send it on its own with run_show_command.", show::shown(c)));
     }
     Ok(out)
 }
@@ -1099,5 +1113,16 @@ mod tests {
             1
         );
         assert_eq!(watched(&c(&["clear counters", "clear logging"])), 1);
+    }
+
+    #[test]
+    fn a_read_beside_an_acting_command_carries_no_filter_and_no_key_is_printed() {
+        let all =
+            |v: &[&str]| normalise_commands(&v.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        assert!(all(&["clear counters", "show running-config | include guess"]).is_err());
+        assert!(all(&["clear counters", "show running-config | json"]).is_err());
+        assert!(all(&["clear counters", "show interfaces"]).is_ok());
+        assert!(one("execute api-user generate-key backup-api").is_err());
+        assert!(one("exec api-u gen backup-api").is_err());
     }
 }

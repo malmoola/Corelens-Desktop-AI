@@ -145,23 +145,20 @@ async fn a_line_the_candidate_refuses_is_found_before_approval_and_nothing_is_co
 async fn a_line_that_acts_outside_the_candidate_is_never_typed_before_approval() {
     let lab = lab_as(FakeKind::Junos).await;
     let args = json!({ "target": "SW1", "commands": ["set interfaces ge-0/0/5 description LAB-PORT", "run show version"], "reason": "label" });
-    let mut before = Vec::new();
-    let mut trial = None;
-    let _ = lab
-        .propose_and(args, |c| {
-            before = lab.dev.asked();
-            trial = c.targets[0].trial.clone();
-            (Vec::new(), Vec::new())
-        })
-        .await;
+    let refused = lab.call("propose_config_change", args).await;
     assert!(
-        trial.as_ref().is_some_and(|t| !t.note.is_empty()),
-        "{trial:?}"
+        refused.is_error
+            && refused
+                .text
+                .contains("`run show version` is not a configuration line"),
+        "{}",
+        refused.text
     );
+    let asked = lab.dev.asked();
     assert!(
-        !before
+        !asked
             .iter()
             .any(|a| a.starts_with("set ") || a.starts_with("run ")),
-        "{before:?}"
+        "{asked:?}"
     );
 }

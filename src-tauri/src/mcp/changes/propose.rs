@@ -111,17 +111,6 @@ pub fn normalise(platform: Platform, commands: &[String]) -> Result<Vec<String>,
             if l.split_whitespace().next() == Some("do") && l.split_whitespace().count() > 1 {
                 return Err(format!("`{}` runs an exec command from configuration mode; propose only configuration lines.", line.trim()));
             }
-            // PAN-OS's configuration mode also loads, reverts and saves the
-            // candidate every administrator shares, and runs operational
-            // commands: those are the procedure's own, or none of a change's.
-            if platform == Platform::PanOs
-                && matches!(
-                    l.split_whitespace().next(),
-                    Some("run" | "load" | "revert" | "save" | "request" | "validate")
-                )
-            {
-                return Err(format!("`{}` is not a configuration line: on PAN-OS a change proposes only the lines typed into the candidate (set, delete, and the like); loading, reverting, saving and committing the candidate are Corelens's own procedure, and operational commands are none of a change's.", line.trim()));
-            }
             if platform == Platform::CiscoIosXr {
                 if let Some(act) = l
                     .split_whitespace()
@@ -137,8 +126,11 @@ pub fn normalise(platform: Platform, commands: &[String]) -> Result<Vec<String>,
             if w.len() >= 3 && w[0] == "crypto" && w[1] == "key" && w[2] == "zeroize" {
                 return Err(format!("`{}` was refused: removing a key pair asks the device to confirm before the key goes, a question Corelens never answers, so the line would be left waiting on the device. Remove the key by hand.", show::shown(line.trim())));
             }
-            if let Some(verb) = exec_verb(platform, &l) {
-                return Err(format!("`{}` is not a configuration line: {verb} runs as a privileged command from configuration mode on this platform, outside every check of what a change writes. Propose only configuration lines; a save is its own approval (propose_save_config).", show::shown(line.trim())));
+            if let Some(why) = lines::refused(platform, line) {
+                return Err(format!(
+                    "`{}` is not a configuration line: {why}.",
+                    show::shown(line.trim())
+                ));
             }
             if platform == Platform::CiscoAsa {
                 if let Some(why) = diff::asa_unmodelled(line) {
@@ -164,6 +156,13 @@ pub fn normalise(platform: Platform, commands: &[String]) -> Result<Vec<String>,
             return Err(format!("{why}."));
         }
     }
+    if let Some(l) = lines::leaves(platform, &out) {
+        return Err(format!("`{}` was refused: no block is open there, so it would leave configuration mode, and the lines after it would run as privileged commands.", show::shown(l)));
+    }
+    not_an_alias(
+        &out,
+        &verify::aliases(platform, out.iter().map(String::as_str)),
+    )?;
     if out.is_empty() {
         return Err("There are no configuration lines to propose.".into());
     }
@@ -176,58 +175,13 @@ pub fn normalise(platform: Platform, commands: &[String]) -> Result<Vec<String>,
     Ok(out)
 }
 
-/// The privileged commands a platform runs as they are from configuration
-/// mode, as the first word of a line (`l`, lower case) may abbreviate them:
-/// copying, saving or loading a configuration, deleting or renaming a file,
-/// reloading, and running commands on another unit. ASA, EOS and NX-OS take
-/// them there without `do`, and AOS-CX takes some. IOS refuses them in
-/// configuration mode, where a proposal of one is held back by its risk
-/// instead. Each needs at least the letters that tell it from the
-/// configuration commands beginning the same way.
-pub(super) fn exec_verb(platform: Platform, l: &str) -> Option<&'static str> {
-    if !matches!(
-        platform,
-        Platform::CiscoNxOs | Platform::ArubaOsCx | Platform::AristaEos | Platform::CiscoAsa
-    ) {
-        return None;
+/// Refuses a line that begins with one of `aliases`: what the device would
+/// run for it is not what is shown.
+fn not_an_alias(commands: &[String], aliases: &[String]) -> Result<(), String> {
+    match lines::uses_alias(commands, aliases) {
+        None => Ok(()),
+        Some(l) => Err(format!("`{}` was refused: its first word is an alias on the device or in this change, so what it runs cannot be told from the line. Write the line itself.", show::shown(l))),
     }
-    let mut words = l.split_whitespace();
-    let first = words.next()?;
-    const VERBS: [(&str, usize); 14] = [
-        ("copy", 3),
-        ("write", 2),
-        ("configure", 4),
-        ("delete", 3),
-        ("erase", 3),
-        ("format", 4),
-        ("rename", 3),
-        ("reload", 3),
-        ("more", 3),
-        ("mkdir", 2),
-        ("rmdir", 2),
-        ("fsck", 3),
-        ("cd", 2),
-        ("dir", 3),
-    ];
-    if let Some((verb, _)) = VERBS
-        .iter()
-        .find(|(verb, least)| first.len() >= *least && verb.starts_with(first))
-    {
-        return Some(verb);
-    }
-    // `failover exec` and `cluster exec` run a command on another unit.
-    if matches!(first, "failover" | "cluster")
-        && words
-            .next()
-            .is_some_and(|w| w.len() >= 2 && "exec".starts_with(w))
-    {
-        return Some(if first == "failover" {
-            "failover exec"
-        } else {
-            "cluster exec"
-        });
-    }
-    None
 }
 
 /// A device ready to be worked on: logged in, privileged, identified,
@@ -621,7 +575,11 @@ pub(super) async fn plan_target(
                 s.label,
                 platform::fortios_revert_refused(timeout)
             )),
-            _ => normalise(s.platform, &item.commands).map(|c| (running, c)),
+            _ => normalise(s.platform, &item.commands).and_then(|c| {
+                let aliases = verify::aliases(s.platform, running.lines());
+                not_an_alias(&c, &aliases)?;
+                Ok((running, c))
+            }),
         },
     };
     // A line that sets a secret is taken only with the device's own stored
