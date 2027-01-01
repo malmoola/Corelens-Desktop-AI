@@ -173,6 +173,9 @@ enum Token {
     BlockClose,
 }
 
+const JOINED: &str =
+    "a quote or a bracket touches the word beside it, which PowerShell reads as one: put a space between them, or write the word without quotes";
+
 fn tokens(line: &str) -> Result<Vec<Token>, String> {
     let mut out = Vec::new();
     let mut chars = line.chars().peekable();
@@ -205,6 +208,18 @@ fn tokens(line: &str) -> Result<Vec<Token>, String> {
                 touching = true;
             }
             '\'' | '"' => {
+                // PowerShell joins a text to what it touches: `Get-X'y'` is
+                // the one name `Get-Xy`. Only a list's comma and the colon of
+                // a parameter (`-Name:'x'`) keep the two apart.
+                let apart = match out.last() {
+                    Some(Token::Word(w)) => {
+                        w.ends_with(',') || (w.starts_with('-') && w.ends_with(':'))
+                    }
+                    _ => false,
+                };
+                if was_touching && !apart {
+                    return Err(JOINED.into());
+                }
                 let mut t = String::new();
                 loop {
                     match chars.next() {
@@ -235,6 +250,12 @@ fn tokens(line: &str) -> Result<Vec<Token>, String> {
             '@' => return Err("it uses `@`, which builds or spreads a value".into()),
             '#' => return Err("it holds a comment".into()),
             c => {
+                // The same the other way round; a list goes on with a comma,
+                // and a bracket's value is asked for a property with a dot.
+                let goes_on = c == ',' || (c == '.' && !matches!(out.last(), Some(Token::Text(_))));
+                if was_touching && !goes_on {
+                    return Err(JOINED.into());
+                }
                 let mut w = String::from(c);
                 while let Some(n) = chars.peek() {
                     if " |(){}'\";&<>[]=@#".contains(*n) {
@@ -939,6 +960,37 @@ mod tests {
             "w32tm /query /status",
             "whoami",
             "ipconfig /all",
+        ] {
+            assert_eq!(check(l), Ok(()), "{l}");
+        }
+    }
+
+    /// PowerShell joins a quoted text to the word it touches, so a name cut in
+    /// two by a quote is not the name that runs, nor the secret that is asked
+    /// for. None is a read.
+    #[test]
+    fn a_name_cut_by_a_quote_is_not_a_read() {
+        for l in [
+            r"Get-AD'\..\..\..\..\Windows\System32\cmd.exe' /c whoami",
+            r#"Get-AD"\..\..\..\..\Windows\System32\cmd.exe" /c whoami"#,
+            r"Get-AD''User jo",
+            r"'Get-AD'User jo",
+            r"Get-NpsRadiusClient | Select-Object -ExpandProperty Shared'Secret'",
+            r"Get-NpsRadiusClient | Select-Object -ExpandProperty 'Shared'Secret",
+            r"Get-NpsRadiusClient | Select-Object -ExpandProperty 'Shared''Secret'x",
+            r"Get-NpsRadiusClient | Select-Object Name,Shared'Secret'",
+            r"(Get-NpsRadiusClient).Shared'Secret'",
+            r"(Get-NpsRadiusClient).'Shared'Secret",
+            r"Get-CimInstance Win32_'Product'",
+            r"Get-ADComputer pc -Properties (Get-Date)'x'",
+        ] {
+            assert!(check(l).is_err(), "{l}");
+        }
+        for l in [
+            r"Get-ADUser -Identity:'jo'",
+            r"Get-ADUser jo -Properties 'Name','Enabled'",
+            r"Get-ADUser jo -Properties Name,'Enabled',Title",
+            r"(Get-ADGroup Admins).DistinguishedName",
         ] {
             assert_eq!(check(l), Ok(()), "{l}");
         }
