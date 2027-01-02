@@ -9,7 +9,10 @@ import { useEffect, useMemo, useState } from 'react';
 
 import { baselineVerdicts, judgeBaselinesNow } from '../lib/baselines';
 import { saveExport, slug } from '../lib/exports';
-import { isDesktop } from '../lib/ipc';
+import { confirmInApp } from '../lib/ask';
+import { ipc, isDesktop, type ReleaseChecked } from '../lib/ipc';
+import { releaseAsk, releaseSaid } from '../lib/releaseCheck';
+import { problemText } from '../lib/problem';
 import { useKept } from '../lib/keptState';
 import {
   INVENTORY_COLUMNS,
@@ -91,6 +94,35 @@ function NetworkInventory() {
     () => sortInventory(filterInventory(rows, terms, model), sort.key, sort.dir),
     [rows, terms, model, sort],
   );
+
+  const projectId = meta?.id ?? null;
+  const [releases, setReleases] = useState<ReleaseChecked[]>([]);
+  const [asking, setAsking] = useState(false);
+  const [notAsked, setNotAsked] = useState<{ target: string; why: string }[]>([]);
+  useEffect(() => {
+    let live = true;
+    void ipc.releaseChecks().then((r) => { if (live) setReleases(r ?? []); }).catch(() => { if (live) setReleases([]); });
+    return () => { live = false; };
+  }, [projectId]);
+  const asks = useMemo(() => shown.map(releaseAsk).filter((a) => a !== null), [shown]);
+  const askReleases = async () => {
+    if (!(await confirmInApp(t('releaseCheck.ask', { count: asks.length }), { yes: t('releaseCheck.askYes'), no: t('ask.cancel') }))) return;
+    setAsking(true);
+    setProblem(null);
+    setNotAsked([]);
+    try {
+      setNotAsked(await ipc.releaseCheck(asks));
+    } catch (e) {
+      setProblem(problemText(e));
+    } finally {
+      setReleases(await ipc.releaseChecks().catch(() => []));
+      setAsking(false);
+    }
+  };
+  const newest = (address: string) => {
+    const c = address ? releases.find((r) => r.address === address) : undefined;
+    return c ? releaseSaid(c, formatTime(c.checkedMs, timeFormat, false)) : null;
+  };
 
   const save = (name: string, content: string | Uint8Array, mime: string) => {
     setProblem(null);
@@ -182,17 +214,26 @@ function NetworkInventory() {
                 {t('advisories.checkAll')}
               </button>
             )}
+            {isDesktop && (
+              <button type="button" className="cv-btn cv-btn-small" data-action="release-check" title={t('releaseCheck.checkHint')} disabled={asking || asks.length === 0}
+                onClick={() => void askReleases()}>
+                {asking ? t('releaseCheck.asking') : t('releaseCheck.check')}
+              </button>
+            )}
           </div>
           <p className="cv-help">{t('inventory.filterHint')}</p>
           {problem && <p className="cv-discover-problem">{problem}</p>}
+          {notAsked.map((n) => <p key={n.target} className="cv-discover-problem" data-hint="release-not-asked">{t('releaseCheck.failed', n)}</p>)}
           {shown.length === 0 ? (
             <p className="cv-help" data-region="inventory-nomatch">{t('inventory.noMatch')}</p>
           ) : (
             <div className="cv-table-scroll">
               <table className="cv-table cv-compare-table cv-inventory-table">
-                <thead><tr>{INVENTORY_COLUMNS.map(heading)}</tr></thead>
+                <thead><tr>{INVENTORY_COLUMNS.map(heading)}{releases.length > 0 && <th>{t('releaseCheck.column')}</th>}</tr></thead>
                 <tbody>
-                  {shown.map((r) => (
+                  {shown.map((r) => {
+                    const said = newest(r.address);
+                    return (
                     <tr key={r.nodeId} data-node={r.nodeId} data-drift={r.drift ? 'yes' : undefined} data-state={r.lifecycle}>
                       <td><DrawnDevice nodeId={r.nodeId} name={r.label} /></td>
                       <td className="cv-mono">{r.address}</td>
@@ -210,8 +251,10 @@ function NetworkInventory() {
                       <td className="cv-mono">{r.lastRead ? formatTime(r.lastRead, timeFormat, false) : <span className="cv-help">{t('inventory.notRead')}</span>}</td>
                       <td>{t(`lifecycle.state.${r.lifecycle}` as `lifecycle.state.${LifecycleState}`)}</td>
                       <td data-baseline={r.baselineDiffers === null ? undefined : r.baselineDiffers ? 'differs' : 'matches'}>{r.baseline}</td>
+                      {releases.length > 0 && <td data-release={said ? (said.behind ? 'behind' : 'other') : undefined} title={said?.title}>{said?.text}</td>}
                     </tr>
-                  ))}
+                    );
+                  })}
                 </tbody>
               </table>
             </div>

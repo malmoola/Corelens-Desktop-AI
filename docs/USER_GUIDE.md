@@ -2402,6 +2402,27 @@ and links went. Only what discovery made and nobody touched is folded: a
 copy you renamed, annotated or put a check on stays, and so does a link you
 drew, restyled, bent or put a check on. One **Undo** brings everything back.
 
+## Is there a newer release for a firewall?
+
+**Inventory** → **Check for newer releases** asks each FortiGate and Palo
+Alto firewall in the table, over its saved login, which releases it is
+offered. It asks you first and says how many firewalls it signs in to. It
+installs nothing, and no account at the vendor is needed. The firewall may
+ask its vendor's update server; Corelens itself sends nothing to either.
+
+The answer stands in the **Newest release** column:
+
+- **FortiGate**: the newest release it is offered in the train it runs, with
+  *Mature* or *Feature* as Fortinet marks it. This is not Fortinet's
+  recommended release, which Fortinet publishes separately.
+- **Palo Alto**: the preferred release in the train it runs.
+- **No answer**: the firewall listed nothing for its train. Corelens then
+  names no release.
+
+Another train (8.0 beside 7.6) is never called an update. Ask AI answers the
+same question about one firewall, and a diagnosis mentions a newer release
+found in the last 30 days. Other vendors are not asked.
+
 ## What is plugged into the switches
 
 **Inventory** → **Connected devices** lists every device the newest

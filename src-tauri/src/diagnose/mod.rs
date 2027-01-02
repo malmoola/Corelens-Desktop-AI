@@ -1701,6 +1701,10 @@ pub async fn run(
     let online_advisories: std::sync::OnceLock<
         BTreeMap<String, corelens_diagnose::advisories::Online>,
     > = std::sync::OnceLock::new();
+    let newer_releases = {
+        let conn = state.db.lock().map_err(db_err)?;
+        crate::releases::newer(&conn, project_id, started).map_err(db_err)?
+    };
     let known_beside: std::sync::OnceLock<BTreeMap<String, Beside>> = std::sync::OnceLock::new();
     let sem = Arc::new(Semaphore::new(CONCURRENCY));
     let path_values = resolved.path.as_ref().map(|(_, v)| v.clone());
@@ -1784,6 +1788,7 @@ pub async fn run(
                 targeted,
                 budget,
                 online_advisories: online_advisories.get(),
+                newer_releases: Some(&newer_releases),
                 beside: known_beside.get(),
             },
         );

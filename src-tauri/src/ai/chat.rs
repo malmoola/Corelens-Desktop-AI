@@ -66,6 +66,10 @@ sysinfo conserve`, `diagnose debug crashlog read`), and a capture of headers tha
 packet any 'host 192.0.2.1' 4 20`, level 1 or 4, a count of at most 100); on PAN-OS `test routing fib-lookup` and the \
 policy matches; on ASA `packet-tracer input`; `dir` on Cisco and Arista. Write words out in full. If one is refused, \
 read why and send a form that is not, before you leave it to the engineer.\n\
+- Whether a firewall runs the newest release is asked of the firewall itself with run_show_command: \
+`diagnose fdsm image-upgrade-matrix` on FortiOS, `request system software info preferred` on PAN-OS, each written \
+exactly so and with no filter. The result is the comparison with what the device runs; repeat it as it is said, and \
+never name a newest or recommended release from memory. Cisco and the other vendors have no such source here: say so.\n\
 - A Windows server (a domain controller, a certificate authority, NPS) is read with run_windows_read, one PowerShell \
 command that only reads, at once and without asking. It signs in over SSH with the login saved on that device or the one saved for Windows servers.\n\
 - Only what changes a device waits for the engineer, who is shown the exact lines before anything is sent: \

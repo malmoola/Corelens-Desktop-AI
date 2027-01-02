@@ -1200,6 +1200,7 @@ pub async fn diagnose_meraki_start(
             Library::embedded(),
             &corelens_diagnose::Run {
                 online_advisories: None,
+                newer_releases: None,
                 beside: None,
                 id: id.clone(),
                 scope: Scope::Devices {

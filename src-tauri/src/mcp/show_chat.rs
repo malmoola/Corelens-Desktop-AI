@@ -280,6 +280,8 @@ fn named_read(lower: &str) -> bool {
             // what ends it. No byte match (`udp[20:4]=…`): whether a packet
             // came back would confirm a guess at what it carries.
             r#"|diagnose sniffer packet [a-z0-9_.-]+ (?:none|'[a-z0-9 ./():-]*'|"[a-z0-9 ./():-]*") [14] (?:[1-9][0-9]?|100)(?: [al])?"#,
+            // The releases a FortiGate is offered: it lists and installs none.
+            r"|diagnose fdsm image-upgrade-matrix",
             r"|execute (?:time|date)",
             r"|dir(?: /all)?(?: [a-z0-9_-]+:)?(?:/?[a-z0-9_.-]+)*/?",
             r")$"

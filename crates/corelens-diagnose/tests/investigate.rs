@@ -104,6 +104,7 @@ fn judge(
             targeted: true,
             budget,
             online_advisories: None,
+            newer_releases: None,
             beside: None,
         },
     )

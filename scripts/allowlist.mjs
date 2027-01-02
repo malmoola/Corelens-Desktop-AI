@@ -62,6 +62,12 @@
 
 const VERB = /^((show|get|display|dis|diagnose|execute (traceroute|ping)|test|ping|traceroute)( |$)|\/[A-Za-z0-9_/-]+( [A-Za-z0-9_/-]+)* print( |$))/;
 
+/** Read-only commands taken only as they stand, with nothing after them:
+ *  other lines that begin as they do act on the device. */
+const WHOLE = [
+  'request system software info preferred', // PAN-OS: lists releases, installs none
+];
+
 /** Read-only commands the spec lists that its own regex does not reach. Literal prefixes. */
 const LITERALS = [
   'execute switch-controller get-conn-status', // FortiOS, cap.fortilink
@@ -358,7 +364,7 @@ export function allowlistVerdict(command) {
   if (help !== -1 && (help !== trimmed.length - 1 || (help > 0 && trimmed[help - 1] !== ' ') || trimmed.includes('|'))) {
     return 'carries a "?" that is not its last character after a space';
   }
-  const literal = LITERALS.some((l) => trimmed.startsWith(l));
+  const literal = LITERALS.some((l) => trimmed.startsWith(l)) || WHOLE.includes(trimmed);
   if (!literal && !VERB.test(trimmed)) return 'first word is not a read verb';
   const words = trimmed.split(/\s+/);
   const first = words[0].toLowerCase().replace(/^\//, '');

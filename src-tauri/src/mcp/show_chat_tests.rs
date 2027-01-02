@@ -177,6 +177,45 @@ fn the_other_platforms_simulations_and_listings_run_too() {
     }
 }
 
+/// A firewall's list of releases is a read; the lines beside it, which load
+/// or install one, are not.
+#[test]
+fn the_list_of_releases_is_read_and_no_release_is_installed() {
+    let list = [
+        (Family::FortiOs, "diagnose fdsm image-upgrade-matrix"),
+        (Family::PanOs, "request system software info preferred"),
+    ];
+    for (f, command) in list {
+        assert_eq!(chat_takes(f, command), Ok(()), "{command}");
+        assert_eq!(super::super::platform_allows(f, command), Ok(()));
+    }
+    for (f, command) in [
+        (
+            Family::FortiOs,
+            "diagnose fdsm image-download 07006000FIMG0024206009",
+        ),
+        (Family::FortiOs, "diagnose fdsm upgrade"),
+        (
+            Family::PanOs,
+            "request system software download version 10.2.18-h9",
+        ),
+        (
+            Family::PanOs,
+            "request system software install version 10.2.18-h9",
+        ),
+        (
+            Family::PanOs,
+            "request system software info preferred install",
+        ),
+    ] {
+        assert!(
+            super::super::platform_allows(f, command).is_err(),
+            "{command}"
+        );
+    }
+    assert!(chat_takes(Family::FortiOs, "diagnose fdsm upgrade").is_err());
+}
+
 // Nothing the lists let through is lost to the chat.
 #[test]
 fn every_listed_diagnose_read_still_runs() {

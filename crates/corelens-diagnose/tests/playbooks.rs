@@ -121,8 +121,59 @@ fn run<'a>(
         targeted: false,
         budget: None,
         online_advisories: None,
+        newer_releases: None,
         beside: None,
     }
+}
+
+/// A newer release the firewall itself named is told of, for what it is and
+/// as no fault, while the firewall runs the release it was compared with.
+#[test]
+fn a_newer_release_is_told_of_while_the_firewall_runs_the_older() {
+    use corelens_diagnose::advisories::NewerRelease;
+    let lib = Library::load().unwrap();
+    let t = templates();
+    let same = |s: &str| s.to_string();
+    let devices = [device(&lib, "paloalto_panos", false)];
+    let running = devices[0]
+        .outputs
+        .iter()
+        .filter_map(|o| o.text.as_deref())
+        .flat_map(str::lines)
+        .find_map(|l| l.trim().strip_prefix("sw-version:"))
+        .expect("the fixture's version")
+        .trim()
+        .to_string();
+    let told = |was: &str| {
+        let named = [(
+            "SW1".to_string(),
+            NewerRelease {
+                running: was.to_string(),
+                newest: "99.0.1".into(),
+                means: "the release preferred for it".into(),
+                asked: "2026-01-01".into(),
+            },
+        )]
+        .into();
+        let mut r = run(&devices, &t, &same);
+        r.newer_releases = Some(&named);
+        diagnose(&lib, &r)
+            .findings
+            .into_iter()
+            .map(|f| (f.check, f.severity.word(), f.says))
+            .collect::<Vec<_>>()
+    };
+    let found = told(&running);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(
+        (found[0].0.as_str(), found[0].1),
+        ("x.newer_release", "info")
+    );
+    assert!(
+        found[0].2.contains(&running) && found[0].2.contains("99.0.1"),
+        "{found:?}"
+    );
+    assert!(told("1.0.0").is_empty(), "it was upgraded since");
 }
 
 #[test]
@@ -1374,7 +1425,7 @@ fn every_analysis_fills_what_the_causes_name() {
     for a in lib.analyses.analyses.iter().filter(|a| {
         // Raised where the versions and the configurations are read, and
         // fired by the fixtures.
-        a.id != "x.known_advisory" && !a.id.starts_with("drift.")
+        a.id != "x.known_advisory" && a.id != "x.newer_release" && !a.id.starts_with("drift.")
     }) {
         let raises: Vec<&String> = functions
             .iter()

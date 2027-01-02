@@ -709,6 +709,9 @@ pub struct Run<'a> {
     /// What the online advisory sources said about each device's version,
     /// by device name, where the person approved asking them for this run.
     pub online_advisories: Option<&'a BTreeMap<String, advisories::Online>>,
+    /// The newer release a device's own list named when it was last asked,
+    /// by device name.
+    pub newer_releases: Option<&'a BTreeMap<String, advisories::NewerRelease>>,
     /// What an earlier diagnosis or a collection run read of devices
     /// joined to this run's, by name. One this run read is not looked up.
     pub beside: Option<&'a BTreeMap<String, model::Beside>>,
@@ -966,6 +969,25 @@ pub fn diagnose(lib: &Library, run: &Run<'_>) -> Report {
                 .and_then(|t| advisories::version_in(&t));
             match version {
                 Some(v) => {
+                    // A newer release the device itself named, while it still
+                    // runs the one it was compared with.
+                    if let Some(n) = run
+                        .newer_releases
+                        .and_then(|m| m.get(&dev.name))
+                        .filter(|n| advisories::compare(&n.running, &v) == std::cmp::Ordering::Equal)
+                    {
+                        let fields: BTreeMap<String, String> = [
+                            ("version", v.clone()),
+                            ("newest", n.newest.clone()),
+                            ("means", n.means.clone()),
+                            ("asked", n.asked.clone()),
+                        ]
+                        .into_iter()
+                        .map(|(k, v)| (k.to_string(), v))
+                        .collect();
+                        let evidence = vec![format!("{} reports software {v}", dev.name), format!("its own list of releases, asked {}, names {}", n.asked, n.newest)];
+                        findings.extend(analyses::make(&lib.analyses, "x.newer_release", &dev.name, fields, evidence));
+                    }
                     let hits = advisories::affecting(&lib.advisories, &dev.platform, &v);
                     // What the online sources said, where the person approved
                     // them for this run: only for the version they were asked
@@ -1522,6 +1544,7 @@ mod tests {
         for a in &lib.analyses.analyses {
             // Read from a configuration, a version or a modeled path.
             if a.id == "x.known_advisory"
+                || a.id == "x.newer_release"
                 || super::path::is_end(&a.id)
                 || a.id.starts_with("drift.")
             {

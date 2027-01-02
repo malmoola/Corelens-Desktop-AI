@@ -3364,6 +3364,21 @@ export type ManagerConnectionTest = {
 };
 
 /** A device API's certificate that waits for the person's approval. */
+/** One firewall to ask whether it runs the newest release. */
+export type ReleaseAsk = { target: string; vendor: 'fortios' | 'panos' };
+type ListedRelease = { maturity: 'mature' | 'feature' | null };
+/** What a firewall's own list of releases says about the one it runs. */
+export type ReleaseChecked = {
+  device: string;
+  address: string;
+  vendor: ReleaseAsk['vendor'];
+  running: string;
+  standing: { kind: 'current' | 'behind' | 'ahead'; listed: ListedRelease } | { kind: 'noAnswer' };
+  newest: string | null;
+  next: string | null;
+  listAgeS: number | null;
+  checkedMs: number;
+};
 export type WaitingCertificate = { kind: 'api' | 'windows' | 'ssh'; host: string; port: number; certificate: ManagerCertificate };
 
 export type CredentialSummary = {
@@ -5860,6 +5875,15 @@ export const ipc = {
 
   /** Certificates of device APIs met for the first time, which no login is
    *  sent to until the person approves them. */
+  /** What the last release checks of the open project found; asks no device. */
+  releaseChecks() {
+    return isDesktop ? invoke<ReleaseChecked[]>('release_checks') : Promise.resolve([]);
+  },
+  /** Asks each device whether there is a newer release for it. Gives back those that could not be asked. */
+  releaseCheck(asks: ReleaseAsk[]) {
+    return invoke<{ target: string; why: string }[]>('release_check', { asks });
+  },
+
   apiCertificatesWaiting() {
     return isDesktop ? invoke<WaitingCertificate[]>('api_certificates_waiting') : Promise.resolve([]);
   },

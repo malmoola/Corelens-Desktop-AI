@@ -59,6 +59,14 @@ analyses:
     key: [advisory]
     evidence: [version, advisory, fixed, url]
     passed: No advisory in the dataset this build carries affects the software versions read.
+  - id: x.newer_release
+    title: A newer release of its software is available
+    layer: health
+    severity: info
+    says: "{device} runs {version}. {newest} is {means} (asked {asked})."
+    key: [newest]
+    evidence: [version, newest]
+    passed: No firewall whose list of releases was asked has a newer one in its train.
   - id: x.acl_deny_before_permit
     needs: [acl_entries]
     title: A deny above a permit for the same traffic

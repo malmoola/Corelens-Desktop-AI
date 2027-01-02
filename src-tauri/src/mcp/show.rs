@@ -105,6 +105,7 @@ const FORTI_DIAGNOSE: &[&str] = &[
     "diagnose sys ha checksum show",
     "diagnose sys session stat",
     "diagnose sys top-summary",
+    "diagnose fdsm image-upgrade-matrix",
     // Prints each established SA's keys after `key=`; the gate removes
     // them (`corelens_discover::fortigate_ipsec`) before anything leaves.
     // The IKE gateway list prints each IKE SA's after `key:` and `SK_…:`,
@@ -634,6 +635,9 @@ pub fn platform_allows(f: Family, command: &str) -> Result<(), String> {
                         || lower.starts_with(&format!("{p}|"))
                 })
         }
+        // The releases the vendor prefers for the model: it asks and
+        // installs nothing. This one line, and no other `request`.
+        Family::PanOs => first == "show" || lower == "request system software info preferred",
         _ => first == "show",
     };
     // A `show` of some platforms ends in a word that empties what it showed.

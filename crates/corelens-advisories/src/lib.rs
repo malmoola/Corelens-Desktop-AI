@@ -27,6 +27,7 @@ pub mod kev;
 pub mod nvd;
 pub mod paloalto;
 pub mod platforms;
+pub mod releases;
 pub mod version;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};

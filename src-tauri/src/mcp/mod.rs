@@ -740,7 +740,14 @@ pub(crate) fn first_contact(state: &AppState, project_id: &str, actor: &str, sto
     }
 }
 
+/// One read of a device. A vendor's list of releases comes back as what it
+/// says about the device: see [`crate::releases`].
 pub(crate) async fn run_show(host: &Host<'_>, project_id: &str, arguments: &Value) -> Raw {
+    let raw = run_show_once(host, project_id, arguments).await;
+    Box::pin(crate::releases::compared(host, project_id, arguments, raw)).await
+}
+
+pub(crate) async fn run_show_once(host: &Host<'_>, project_id: &str, arguments: &Value) -> Raw {
     let mut raw = Raw {
         result: Err(String::new()),
         device: String::new(),
