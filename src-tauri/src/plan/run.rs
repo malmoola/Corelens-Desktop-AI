@@ -9,6 +9,7 @@
 //! check, runs its lines, and reads its check again. The first step that
 //! fails stops the plan.
 
+use crate::windows::way::{Over, Way};
 use std::collections::BTreeMap;
 use std::time::Duration;
 
@@ -126,29 +127,33 @@ pub(super) async fn shown(
 /// were reached over SSH names another way in on its steps, and one
 /// recorded since names the port: a step that was approved for anything
 /// else is not sent over SSH on the strength of that approval.
-fn approved_way(p: &Plan, device: &str) -> Result<u16, String> {
+fn approved_way(p: &Plan, device: &str) -> Result<Way, String> {
     let to_server = |r: &&StepRecord| {
         r.step.device.trim().eq_ignore_ascii_case(device.trim())
             && (r.step.kind == StepKind::Windows || !r.transport.is_empty())
     };
-    let mut port = None;
+    let mut way: Option<Way> = None;
     for r in p.steps.iter().filter(to_server) {
-        if r.transport != crate::windows::OVER {
+        let Some(over) = Over::of(&r.transport) else {
             return Err(format!(
-                "Nothing was sent to {}. This plan was approved for another way of reaching the server ({}), and Corelens now reaches a Windows server over SSH: the approval does not cover that. Propose the plan again and approve the new card.",
+                "Nothing was sent to {}. This plan was approved for another way of reaching the server ({}): the approval does not cover how it is reached now. Propose the plan again and approve the new card.",
                 device.trim(),
                 if r.transport.is_empty() { "none was recorded" } else { r.transport.as_str() }
             ));
-        }
-        if r.ssh_port == 0 || port.is_some_and(|p| p != r.ssh_port) {
+        };
+        let this = Way {
+            over,
+            port: r.ssh_port,
+        };
+        if r.ssh_port == 0 || way.is_some_and(|w| w != this) {
             return Err(format!(
                 "Nothing was sent to {}. This plan's card did not show one SSH port for the server, so its approval does not say where its steps go. Propose the plan again and approve the new card.",
                 device.trim()
             ));
         }
-        port = Some(r.ssh_port);
+        way = Some(this);
     }
-    port.ok_or_else(|| {
+    way.ok_or_else(|| {
         format!(
             "Nothing was sent to {}. No step of this plan was approved as one for a Windows server. Propose the plan again and approve the new card.",
             device.trim()
@@ -167,8 +172,8 @@ async fn read(host: &Host<'_>, hub: &PlanHub, p: &Plan, s: &Step) -> Result<Stri
                 args["login"] = json!(s.login.trim());
             }
             match approved_way(p, &s.device) {
-                Ok(port) => {
-                    crate::windows::read_at(host, &p.project_id, &args, Some(port))
+                Ok(way) => {
+                    crate::windows::read_at(host, &p.project_id, &args, Some(way))
                         .await
                         .result
                 }
@@ -452,7 +457,7 @@ struct Reach {
     certificates: BTreeMap<String, String>,
     /// The SSH port the approval holds the step to, or why it holds it to
     /// none.
-    port: Result<u16, String>,
+    way: Result<Way, String>,
 }
 
 impl Reach {
@@ -463,7 +468,7 @@ impl Reach {
             device: s.device.clone(),
             login: s.login.trim().to_string(),
             certificates: p.certificates.clone(),
-            port: approved_way(p, &s.device),
+            way: approved_way(p, &s.device),
         }
     }
 }
@@ -481,8 +486,8 @@ async fn on_server(
 ) -> Result<String, String> {
     let mut out = String::new();
     // Approved for another way in, or for another port: nothing is sent.
-    let port = match &there.port {
-        Ok(port) => *port,
+    let way = match &there.way {
+        Ok(way) => *way,
         Err(why) => {
             sent(false);
             return Err(why.clone());
@@ -499,7 +504,7 @@ async fn on_server(
             &there.project_id,
             &there.device,
             Some(there.login.as_str()).filter(|l| !l.is_empty()),
-            port,
+            way,
             &script.line,
             script.secrets,
             WINDOWS_COMMAND,

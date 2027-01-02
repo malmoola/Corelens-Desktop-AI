@@ -25,6 +25,9 @@ mod script;
 pub(crate) mod session;
 #[cfg(test)]
 mod transport_tests;
+pub(crate) mod way;
+#[cfg(test)]
+mod winrm_tests;
 
 use std::collections::HashSet;
 use std::sync::Mutex;
@@ -33,6 +36,7 @@ use std::time::Duration;
 use serde::Deserialize;
 use serde_json::Value;
 use session::{Ended, Failed, Output, Session, Stop, Stopper};
+use way::{Link, Over, Way};
 
 use crate::commands::AppState;
 use crate::mcp::{self, from_chat, project, tools, Host, Raw};
@@ -40,9 +44,6 @@ use crate::vault_commands::WindowsLogin;
 
 /// How long one read may take on a server.
 const READ: Duration = Duration::from_secs(90);
-
-/// How a server is reached, as a plan's card and its record say it.
-pub const OVER: &str = "ssh";
 
 /// The tools here.
 pub const READ_TOOL: &str = "run_windows_read";
@@ -61,6 +62,8 @@ pub(crate) struct Server {
     pub name: String,
     pub address: String,
     pub port: u16,
+    /// How it is reached, by the person's choice for this server.
+    pub over: Over,
     pub login: String,
     /// The login is the device's own, which the engineer put on it.
     pub own_login: bool,
@@ -106,7 +109,16 @@ pub(crate) mod seam {
     }
 }
 
-/// The port a server is dialled on.
+impl Server {
+    pub(crate) fn way(&self) -> Way {
+        Way {
+            over: self.over,
+            port: self.port,
+        }
+    }
+}
+
+/// The port a server is dialled on over SSH.
 fn dialled(_state: &AppState, server: &Server) -> u16 {
     #[cfg(test)]
     if let Some(port) = seam::of(_state) {
@@ -196,13 +208,19 @@ pub(crate) fn server_of(
     });
     let saved = crate::vault_commands::windows_logins(state, project_id)?;
     let chosen = choose(device.label(), own, login, &saved)?;
+    let over = way::chosen(state, project_id, &address);
     Ok(Server {
         own_login: own == Some(chosen.as_str()),
         login: chosen,
         name: project::called(&device, &address),
-        port: crate::device_port::own(&device.data, crate::device_port::Over::Ssh)
-            .filter(|p| *p != 0)
-            .unwrap_or(22),
+        port: match over {
+            Over::Ssh => crate::device_port::own(&device.data, crate::device_port::Over::Ssh)
+                .filter(|p| *p != 0)
+                .unwrap_or(22),
+            Over::Https => corelens_winrm::HTTPS_PORT,
+            Over::Http => corelens_winrm::HTTP_PORT,
+        },
+        over,
         address,
     })
 }
@@ -326,7 +344,13 @@ fn not_approved(server: &Server, key: &str) -> String {
 
 /// Whether a plan may name `server`: one not approved yet is refused when
 /// the plan is made, not half way through it. Nothing is contacted.
+///
+/// Over WinRM the server is known by its certificate, checked each time, or
+/// by nothing over HTTP, which the person chose for it knowing that.
 pub(crate) fn approved_for_a_plan(state: &AppState, server: &Server) -> Result<(), String> {
+    if server.over != Over::Ssh {
+        return Ok(());
+    }
     let store = crate::discovery::load_host_keys(state)?;
     if approved(&store, server, dialled(state, server)) {
         return Ok(());
@@ -340,9 +364,14 @@ pub(crate) async fn open(
     project_id: &str,
     server: &Server,
     purpose: &str,
-) -> Result<Session, String> {
+) -> Result<Link, String> {
     let _one = SIGNING_IN.lock().await;
     let (login, this) = login_for(state, server)?;
+    if server.over != Over::Ssh {
+        return winrm(state, project_id, server, purpose, &login, this)
+            .await
+            .map(|s| Link::WinRm(Box::new(s)));
+    }
     let port = dialled(state, server);
     let store = cleared(state, project_id, server, port).await?;
     crate::vault_commands::note_use(
@@ -363,7 +392,75 @@ pub(crate) async fn open(
     if opened.as_ref().is_err_and(Failed::login_refused) {
         refused(this);
     }
-    opened.map_err(|e| explain(server, port, &e))
+    opened
+        .map(|s| Link::Ssh(Box::new(s)))
+        .map_err(|e| explain(server, port, &e))
+}
+
+/// Signs in to `server` over WinRM, once. Over HTTPS its certificate is
+/// checked before the login is sent.
+async fn winrm(
+    state: &AppState,
+    project_id: &str,
+    server: &Server,
+    purpose: &str,
+    login: &crate::vault_commands::OpenedLogin,
+    this: (String, Vec<u8>),
+) -> Result<corelens_winrm::Session, String> {
+    // Nothing says who answers over HTTP, so only the login the person put
+    // on this very server goes there: none that a tool or a plan names, and
+    // none that is merely saved for Windows servers.
+    if server.over == Over::Http && !server.own_login {
+        return Err(format!("{}: {}", server.name, way::HTTP_OWN_LOGIN));
+    }
+    let (port, transport) = way::dial(state, server.over);
+    crate::vault_commands::note_use(
+        state,
+        Some(project_id),
+        &server.login,
+        &format!("{purpose} ({})", server.over.said()),
+        &crate::device_port::place(&server.address, port),
+    );
+    let opened = corelens_winrm::Session::connect(
+        &server.address,
+        port,
+        &transport,
+        &login.username,
+        &login.password,
+    )
+    .await;
+    opened.map_err(|e| {
+        let failed = Failed::WinRm(e);
+        if failed.login_refused() {
+            refused(this);
+        }
+        explain(server, port, &failed)
+    })
+}
+
+/// PowerShell on `server` for the person to type into, where the server is
+/// reached over WinRM: signed in to as a read is, with the same login and
+/// once.
+pub(crate) async fn typed(
+    state: &AppState,
+    project_id: &str,
+    server: &Server,
+) -> Result<corelens_winrm::typed::Typed, String> {
+    let session = {
+        let _one = SIGNING_IN.lock().await;
+        let (login, this) = login_for(state, server)?;
+        let purpose = "Terminal session on a Windows server";
+        winrm(state, project_id, server, purpose, &login, this).await?
+    };
+    let shell = session
+        .shell()
+        .await
+        .map_err(|e| way::explain(&server.name, server.over, &e))?;
+    let typed = corelens_winrm::typed::Typed::start(shell);
+    if server.over == Over::Http {
+        typed.say(way::HTTP_WARNING);
+    }
+    Ok(typed)
 }
 
 /// A session on `server` for the person to type into, in the terminal:
@@ -461,6 +558,7 @@ const NEEDS_SSH: &str = " A Windows server is reached through its own OpenSSH Se
 fn explain(server: &Server, port: u16, e: &Failed) -> String {
     let name = &server.name;
     match e {
+        Failed::WinRm(e) => way::explain(name, server.over, e),
         Failed::Ssh(ssh) if e.login_refused() => {
             let _ = ssh;
             format!("{name}: the server refused this login. It was tried once and not again, so that the account is not locked. The engineer checks the login saved on the device: DOMAIN\\name or name@domain, and its password.")
@@ -561,9 +659,18 @@ pub(crate) fn told(out: &Output, limit: Duration) -> Result<String, String> {
     }
 }
 
-/// What is said where a server's SSH port is no longer the one a plan was
+/// What is said where a server is no longer reached the way a plan was
 /// approved for.
-fn another_port(server: &Server, approved: u16) -> String {
+fn another_way(server: &Server, approved: Way) -> String {
+    if server.over != approved.over {
+        return format!(
+            "{}: nothing was sent. The plan was approved for another way of reaching the server ({}), and it is now set to be reached {}. Propose the plan again and approve the new card.",
+            server.name,
+            approved.over.name(),
+            server.over.said()
+        );
+    }
+    let approved = approved.port;
     format!(
         "{}: nothing was sent. The plan was approved for this server's SSH port {approved}, and the device now keeps port {}. Propose the plan again and approve the new card.",
         server.name, server.port
@@ -571,16 +678,16 @@ fn another_port(server: &Server, approved: u16) -> String {
 }
 
 /// Runs one line of an approved plan on a server, with the secrets it
-/// reads beside it. The caller holds it to what was approved; `port` is
-/// the server's SSH port the approval's card showed, and the line goes to
-/// that port or is not sent.
+/// reads beside it. The caller holds it to what was approved; `approved`
+/// is how the approval's card said the server is reached, and the line goes
+/// that way or is not sent.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn change(
     host: &Host<'_>,
     project_id: &str,
     device: &str,
     login: Option<&str>,
-    port: u16,
+    approved: Way,
     line: &str,
     secrets: Vec<(String, zeroize::Zeroizing<String>)>,
     limit: Duration,
@@ -589,8 +696,8 @@ pub(crate) async fn change(
     crate::policy::permit_changes()?;
     crate::licence::permit(host.state, crate::licence::Action::Change)?;
     let server = server_for(host, project_id, device, login)?;
-    if server.port != port {
-        return Err(another_port(&server, port));
+    if server.way() != approved {
+        return Err(another_way(&server, approved));
     }
     let s = open(host.state, project_id, &server, "Approved plan").await?;
     // Signed in: from here the line may run, and that is kept before it
@@ -610,7 +717,12 @@ pub(crate) async fn change(
     // was run after all. Anything less sure is not said to be so: a
     // script given up on, or lost with its connection, may have run.
     let never_ran = match &out {
-        Err(Failed::Script(_) | Failed::Shell(_) | Failed::NotReady(_)) => true,
+        Err(
+            Failed::Script(_)
+            | Failed::Shell(_)
+            | Failed::NotReady(_)
+            | Failed::WinRm(corelens_winrm::WinRmError::Script(_)),
+        ) => true,
         Ok(out) => !out.started && out.ended.is_none() && out.code.is_some(),
         Err(_) => false,
     };
@@ -673,7 +785,7 @@ impl Drop for Waited {
 /// runs, the script is ended on the server by that task, and is not left
 /// running there with nothing waiting for it.
 async fn carried(
-    mut s: Session,
+    mut s: Link,
     script: String,
     secrets: Vec<session::Secret>,
     limit: Duration,
@@ -778,13 +890,13 @@ pub async fn read(host: &Host<'_>, project_id: &str, arguments: &Value) -> Raw {
     read_at(host, project_id, arguments, None).await
 }
 
-/// [`read`] for a check of an approved plan: it goes to the server's SSH
-/// port the approval's card showed, `port`, or is not sent.
+/// [`read`] for a check of an approved plan: it goes the way the approval's
+/// card showed, or is not sent.
 pub async fn read_at(
     host: &Host<'_>,
     project_id: &str,
     arguments: &Value,
-    port: Option<u16>,
+    way: Option<Way>,
 ) -> Raw {
     let mut raw = Raw {
         result: Err(String::new()),
@@ -792,7 +904,7 @@ pub async fn read_at(
         address: String::new(),
         command: String::new(),
     };
-    raw.result = read_inner(host, project_id, arguments, port, &mut raw).await;
+    raw.result = read_inner(host, project_id, arguments, way, &mut raw).await;
     raw
 }
 
@@ -800,7 +912,7 @@ async fn read_inner(
     host: &Host<'_>,
     project_id: &str,
     arguments: &Value,
-    approved: Option<u16>,
+    approved: Option<Way>,
     raw: &mut Raw,
 ) -> Result<String, String> {
     if !from_chat(&host.source) {
@@ -817,8 +929,8 @@ async fn read_inner(
     let server = server_for(host, project_id, &args.target, args.login.as_deref())?;
     raw.device = server.name.clone();
     raw.address = server.address.clone();
-    if let Some(approved) = approved.filter(|p| *p != server.port) {
-        return Err(another_port(&server, approved));
+    if let Some(approved) = approved.filter(|w| *w != server.way()) {
+        return Err(another_way(&server, approved));
     }
     let s = open(
         host.state,
@@ -830,7 +942,12 @@ async fn read_inner(
     let out = carried(s, command.to_string(), Vec::new(), READ).await;
     let port = dialled(host.state, &server);
     let out = out.map_err(|e| explain(&server, port, &e))?;
-    told(&out, READ)
+    let said = told(&out, READ)?;
+    Ok(if server.over == Over::Http {
+        format!("{said}\n\n({})", way::HTTP_WARNING)
+    } else {
+        said
+    })
 }
 
 #[cfg(test)]
@@ -862,6 +979,7 @@ mod tests {
             name: "SRV-A".into(),
             address: "192.0.2.10".into(),
             port: 22,
+            over: Over::Ssh,
             login: "id-0".into(),
             own_login: false,
         };

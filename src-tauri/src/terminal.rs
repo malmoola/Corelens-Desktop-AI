@@ -852,17 +852,26 @@ pub async fn server_open(
             stage: "connecting".into(),
         },
     );
-    let shell = crate::windows::shell(
-        &state,
-        &project,
-        &server,
-        cols.unwrap_or(120),
-        rows.unwrap_or(30),
-    )
-    .await
+    let line = if server.over == crate::windows::way::Over::Ssh {
+        crate::windows::shell(
+            &state,
+            &project,
+            &server,
+            cols.unwrap_or(120),
+            rows.unwrap_or(30),
+        )
+        .await
+        .map(Line::Ssh)
+    } else {
+        // The remote shell has no console: a line is edited here and sent
+        // when Enter is pressed.
+        crate::windows::typed(&state, &project, &server)
+            .await
+            .map(|typed| Line::Windows(Box::new(typed)))
+    }
     .map_err(crate::windows::for_person)?;
     if left_meanwhile(epoch, crate::commands::project_epoch()) {
-        shell.close().await;
+        line.close().await;
         return Err(
             "The project was closed before the login finished, so the session was closed.".into(),
         );
@@ -871,8 +880,12 @@ pub async fn server_open(
     start_session(
         &app,
         &state,
-        "ssh",
-        Line::Ssh(shell),
+        if matches!(line, Line::Ssh(_)) {
+            "ssh"
+        } else {
+            "windows"
+        },
+        line,
         Who {
             address: server.address,
             device,
@@ -887,6 +900,8 @@ pub async fn server_open(
 enum Line {
     Ssh(Shell),
     Telnet(TelnetShell),
+    /// PowerShell on a Windows server, over WinRM.
+    Windows(Box<corelens_winrm::typed::Typed>),
 }
 
 impl Line {
@@ -894,6 +909,7 @@ impl Line {
         match self {
             Line::Ssh(s) => s.read().await,
             Line::Telnet(t) => t.read().await,
+            Line::Windows(w) => w.read().await,
         }
     }
 
@@ -901,6 +917,12 @@ impl Line {
         match self {
             Line::Ssh(s) => s.send(bytes).await,
             Line::Telnet(t) => t.send(bytes).await,
+            // Shown at once and sent a line at a time; a session that has
+            // ended says so where it is read.
+            Line::Windows(w) => {
+                w.send(bytes);
+                Ok(())
+            }
         }
     }
 
@@ -909,6 +931,8 @@ impl Line {
         match self {
             Line::Ssh(s) => s.waiting(),
             Line::Telnet(t) => t.waiting(),
+            // Nothing waits here: a line goes when it is complete.
+            Line::Windows(_) => Waiting::default(),
         }
     }
 
@@ -916,6 +940,8 @@ impl Line {
         match self {
             Line::Ssh(s) => s.resize(cols, rows).await,
             Line::Telnet(t) => t.resize(cols, rows).await,
+            // The remote shell has no window to be told the size of.
+            Line::Windows(_) => Ok(()),
         }
     }
 
@@ -926,6 +952,8 @@ impl Line {
         match self {
             Line::Ssh(s) => s.stay_awake(awake).await,
             Line::Telnet(t) => t.stay_awake(awake).await,
+            // It is heard all the time, which is what keeps it up.
+            Line::Windows(_) => Ok(true),
         }
     }
 
@@ -933,6 +961,7 @@ impl Line {
         match self {
             Line::Ssh(s) => s.close().await,
             Line::Telnet(t) => t.close().await,
+            Line::Windows(w) => w.close().await,
         }
     }
 }

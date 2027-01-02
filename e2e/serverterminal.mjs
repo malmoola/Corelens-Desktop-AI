@@ -65,7 +65,8 @@ await page.addInitScript(({ p }) => {
       if (cmd === "list_projects") return Promise.resolve([meta]);
       if (cmd === "load_project") return Promise.resolve({ meta, document_version: 1, document: p.document });
       if (cmd === "save_project") return Promise.resolve();
-      if (cmd === "get_settings") return Promise.resolve({ welcomeSeen: "1" });
+      if (cmd === "get_settings") return Promise.resolve({ welcomeSeen: "1", ...window.__kept });
+      if (cmd === "set_setting") { (window.__kept ??= {})[args.key] = args.value ?? undefined; return Promise.resolve(); }
       if (cmd === "vault_status") return Promise.resolve({ exists: true, unlocked: true, credentials: 1, minimumPassphrase: 12, keptInKeychain: true });
       if (cmd === "list_credentials") return Promise.resolve([{ id: "cred-w", label: "Servers", kind: "windows", username: "EXAMPLE\\reader", detail: "", hasSecondSecret: false }]);
       if (cmd === "server_open") return Promise.resolve(`ssh-${++sessions}`);
@@ -153,6 +154,28 @@ await settle(page);
   check("the server's inspector has the button", (await button.count()) === 1);
   await page.evaluate(() => { document.querySelector('[data-region="windows-server"]').open = true; });
   await settle(page);
+
+  // How this server is reached: SSH until something else is chosen, and
+  // unencrypted HTTP only once the question is answered with yes.
+  const way = page.locator('[data-field="windows-way"]');
+  const kept = async () => (await calls("set_setting")).filter((c) => c.key === "windowsWinRmServers").map((c) => c.value);
+  check("a server is reached over SSH until something else is chosen", (await way.inputValue()) === "ssh");
+  await way.selectOption("https");
+  await until(async () => (await kept()).length, (n) => n === 1);
+  check("WinRM over HTTPS is kept for this server's address alone", (await kept()).at(-1) === '{"192.0.2.20":"https"}', JSON.stringify(await kept()));
+  await way.selectOption("http");
+  await page.getByRole("button", { name: "Cancel", exact: true }).last().click();
+  await settle(page);
+  check("HTTP refused in the question is not kept", (await kept()).length === 1 && (await way.inputValue()) === "https", JSON.stringify(await kept()));
+  await way.selectOption("http");
+  await page.getByRole("button", { name: "Use HTTP for this server" }).click();
+  await until(async () => (await kept()).length, (n) => n === 2);
+  await settle(page);
+  check("HTTP is kept once it is answered with yes, and its warning stays", (await kept()).at(-1) === '{"192.0.2.20":"http"}' && (await page.locator('[data-hint="windows-http-warning"]').count()) === 1);
+  await way.selectOption("ssh");
+  await until(async () => (await kept()).length, (n) => n === 3);
+  check("back on SSH nothing is kept", (await kept()).at(-1) == null, JSON.stringify(await kept()));
+
   await button.click();
   await until(async () => (await calls("server_open")).length, (n) => n === 3);
   check("it opens a session on that server", (await calls("server_open")).at(-1)?.deviceId === "srv");

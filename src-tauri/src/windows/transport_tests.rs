@@ -629,7 +629,10 @@ async fn a_change_whose_connection_is_lost_says_so_and_stays_sent() {
             "p1",
             "SRV1",
             None,
-            22,
+            Way {
+                over: Over::Ssh,
+                port: 22,
+            },
             "Set-Example",
             Vec::new(),
             READ,

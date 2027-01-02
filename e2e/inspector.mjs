@@ -127,9 +127,11 @@ check("Identity holds the form", (await insp.locator(".cv-field", { hasText: /^D
   await server.locator("summary").click();
   await settle(page);
   const said = await server.innerText();
-  check("it goes over SSH, with the server's host key checked, and no other way", /over SSH/.test(said) && /OpenSSH/.test(said) && /host key/.test(said) && /no other way in/.test(said), said);
+  check("it goes over SSH, with the server's host key checked, and where that fails no other way is tried", /over SSH/.test(said) && /OpenSSH/.test(said) && /host key/.test(said) && /it tries no other/.test(said), said);
   check("it names where switching SSH on and off is written, and who runs that", /How to use Corelens/.test(said) && /Windows servers: switching SSH on/.test(said) && /Corelens runs none of them/.test(said), said);
-  check("nothing is left to choose about how it is reached", (await server.locator("input").count()) === 0, said);
+  const way = server.locator('[data-field="windows-way"]');
+  check("the one thing to choose is how it is reached: SSH unless WinRM is chosen", (await server.locator("input").count()) === 0 && (await server.locator("select").count()) === 1
+    && (await way.locator("option").evaluateAll((all) => all.map((o) => o.value))).join() === "ssh,https,http" && (await way.inputValue()) === "ssh", said);
   await st(() => window.__cvStore.getState().updateNodeData("n1", { deviceType: "access-switch" }));
   await settle(page);
   check("and it goes again when the device is a switch again", (await server.count()) === 0);

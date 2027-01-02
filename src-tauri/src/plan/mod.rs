@@ -219,8 +219,8 @@ fn records(
     let mut one = |n: usize, s: &Step| -> Result<(), String> {
         let at = |why: String| format!("step {} ({}): {why}", n + 1, s.title.trim());
         let (device, address) = mcp::device_for(host.state, project_id, &s.device).map_err(at)?;
-        // The SSH port of the server a step goes to, where it goes to one.
-        let mut ssh_port = 0;
+        // How the server a step goes to is reached, where it goes to one.
+        let mut way = None;
         let server = || {
             let server = crate::windows::server_for(
                 host,
@@ -232,7 +232,7 @@ fn records(
             Ok::<_, String>(server)
         };
         if s.kind == StepKind::Windows {
-            ssh_port = server().map_err(at)?.port;
+            way = Some(server().map_err(at)?.way());
         }
         // A check is read after the change is made, which is late to learn
         // that Corelens does not send it.
@@ -244,15 +244,17 @@ fn records(
             // which needs a login saved for one: without it the plan is
             // refused here and not at the check.
             if powershell && !to_server {
-                ssh_port = server()
-                    .map_err(|why| {
-                        at(format!(
-                            "`{}` is for a Windows server, and {} cannot be read as one: {why}",
-                            c.trim(),
-                            s.device.trim()
-                        ))
-                    })?
-                    .port;
+                way = Some(
+                    server()
+                        .map_err(|why| {
+                            at(format!(
+                                "`{}` is for a Windows server, and {} cannot be read as one: {why}",
+                                c.trim(),
+                                s.device.trim()
+                            ))
+                        })?
+                        .way(),
+                );
             }
             to_server |= powershell;
             let refused = if powershell {
@@ -270,11 +272,10 @@ fn records(
             }
         }
         // The card says how a step reaches a Windows server.
-        let transport = if to_server {
-            crate::windows::OVER.to_string()
-        } else {
-            String::new()
-        };
+        let transport = way
+            .filter(|_| to_server)
+            .map_or_else(String::new, |w| w.over.name().to_string());
+        let ssh_port = way.map_or(0, |w| w.port);
         let lines: Vec<&String> = s.commands.iter().chain(&s.undo).chain(&s.check).collect();
         let shown = redact::gate_lines(&lines, &secrets);
         if let Some((line, _)) = lines

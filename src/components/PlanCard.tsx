@@ -99,6 +99,7 @@ function StepView({ step, n, open }: { step: PlanStep; n: number; open: boolean 
           <p key={i} className="cv-help cv-update-problem" data-hint="plan-warning">{t('plan.warning', { command: w.command, risk: w.risk })}</p>
         ))}
         {step.transport === 'ssh' && <p className="cv-help" data-field="plan-transport">{t('plan.transport.ssh', { device: step.target, port: step.sshPort ?? 22 })}</p>}
+        {(step.transport === 'https' || step.transport === 'http') && <p className={step.transport === 'http' ? 'cv-help cv-update-problem' : 'cv-help'} data-field="plan-transport">{t(`plan.transport.${step.transport}`, { device: step.target })}</p>}
         <Lines title={t('plan.check')} lines={step.check} field="plan-check" />
         {step.expect.length > 0 && <p className="cv-help">{t('plan.expect', { texts: step.expect.join(' · ') })}</p>}
         {step.kind === 'windows' && (step.undo.length > 0

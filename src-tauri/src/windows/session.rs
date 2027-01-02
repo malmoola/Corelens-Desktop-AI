@@ -113,7 +113,7 @@ impl Stop {
         (Stopper(tx), Stop(Some(rx)))
     }
 
-    fn is_asked(&self) -> bool {
+    pub(super) fn is_asked(&self) -> bool {
         self.0.as_ref().is_some_and(|rx| *rx.borrow())
     }
 
@@ -133,6 +133,8 @@ impl Stop {
 pub(crate) enum Failed {
     /// The connection or the login.
     Ssh(SshError),
+    /// The same, over WinRM.
+    WinRm(corelens_winrm::WinRmError),
     /// Refused here, before anything was started on the server.
     Script(String),
     /// The account's default shell on the server is one this script
@@ -147,7 +149,11 @@ pub(crate) enum Failed {
 impl Failed {
     /// Whether the server refused the login.
     pub fn login_refused(&self) -> bool {
-        matches!(self, Failed::Ssh(SshError::AuthFailed { .. }))
+        matches!(
+            self,
+            Failed::Ssh(SshError::AuthFailed { .. })
+                | Failed::WinRm(corelens_winrm::WinRmError::LoginRefused)
+        )
     }
 }
 
@@ -155,6 +161,7 @@ impl std::fmt::Display for Failed {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Failed::Ssh(e) => write!(f, "{e}"),
+            Failed::WinRm(e) => write!(f, "{e}"),
             Failed::Script(why) => write!(f, "the script was not sent: {why}"),
             Failed::Shell(said) => write!(
                 f,

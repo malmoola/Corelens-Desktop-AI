@@ -1287,7 +1287,7 @@ export interface PlanStep {
   warnings: { command: string; risk: string }[];
   /** How a step for a Windows server reaches it; empty for a network
    *  device. Absent in a plan recorded before it was kept. */
-  transport?: 'ssh' | '';
+  transport?: 'ssh' | 'https' | 'http' | '';
   /** The SSH port of the Windows server the step goes to, which the run
    *  is held to; 0 or absent for a network device. */
   sshPort?: number;
@@ -3858,6 +3858,8 @@ export type StoredSettings = Partial<{
   linkDescriptionPattern: string;
   /** The links entered by hand, as a JSON list of `ManualLink`; the project's. */
   manualLinks: string;
+  /** The Windows servers reached over WinRM and not SSH, as a JSON object of addresses (`windowsWay.ts`); the project's. */
+  windowsWinRmServers: string;
   /** The devices that belong on the network, by MAC or maker prefix, as a JSON list of `{ value, note }`; the project's. */
   knownEndpoints: string;
   /** Connected devices: "0" when names are not looked up in DNS (they are by default). */
