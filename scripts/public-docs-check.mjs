@@ -61,6 +61,8 @@ const ALLOWED_HOSTS = [
   // types and one of its optional features, not hosts.
   /^security\.principal\.windows(?:principal|identity|builtinrole)$/,
   /^openssh\.server$/,
+  // .NET's hash functions, in the command that reads a certificate's fingerprint.
+  /^security\.cryptography$/,
 ];
 
 const NOT_A_HOST_SUFFIX = new Set([

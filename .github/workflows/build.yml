@@ -550,7 +550,7 @@ jobs:
       #
       # A detection is the scan script's exit code 3 and no other. It
       # fails this job like any failure, so the installer is not uploaded
-      # and nothing later in the job runs; it is also written down as this
+      # as one and nothing later in the job runs but what seals it for review; it is also written down as this
       # step's `flagged`, which lets the release publish the Mac version
       # without a Windows installer. A scan that could not be made is not
       # a detection and says nothing.
@@ -582,12 +582,35 @@ jobs:
             "$((Get-FileHash $exe.FullName -Algorithm SHA256).Hash.ToLower())  $($exe.Name)" | Out-File -Append -Encoding ascii target/release/bundle/nsis/SHA256SUMS.txt
           }
 
+      # An installer an engine flagged is published nowhere and nobody can
+      # fetch it: the job has failed. The very file is kept, encrypted to
+      # the publisher's key, so that it can be given to the engine's maker
+      # for review. Only a review of this file clears it: a build made again
+      # is another file.
+      - name: Seal a flagged installer for its review
+        if: failure() && steps.scan.outputs.flagged == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p held
+          (cd target/release/bundle/nsis && sha256sum -- *.exe && tar -cf "$OLDPWD/held/installer.tar" -- *.exe *.sig sbom)
+          openssl cms -encrypt -binary -aes-256-cbc -outform DER \
+            -in held/installer.tar -out held/installer.cms .github/held-installer.pem
+          rm held/installer.tar
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure() && steps.scan.outputs.flagged == 'true'
+        with:
+          name: sealed-for-review
+          path: held/installer.cms
+          if-no-files-found: error
+          retention-days: 30
+
       - name: The build's version, for the artifact name
         id: ver
         shell: bash
         run: echo "version=$(node -p "require('./package.json').version")" >> "$GITHUB_OUTPUT"
-      # An installer an engine flagged is not uploaded anywhere: the job has
-      # failed, nothing is published, and the file ends with the runner.
+      # Skipped, as everything after a failed step is, where the scan
+      # flagged the installer.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ matrix.artifact }}-v${{ steps.ver.outputs.version }}
@@ -1262,7 +1285,7 @@ jobs:
     # flagged the installer (`flagged`, set by that step alone). The Mac
     # version is then published without a Windows installer, the notes
     # say so first, and the update file names the Mac alone. The flagged
-    # installer was never uploaded, so there is nothing of it to publish.
+    # installer is kept sealed, where this job does not reach for it.
     # Any other failure of either job (a build, a test, signing, the
     # search for secrets, a scan that could not be made) publishes
     # nothing, as before.

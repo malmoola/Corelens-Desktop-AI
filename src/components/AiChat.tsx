@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type Pointer
 
 import { JobStateNote } from './JobStateNote';
 import { t } from '../i18n';
-import { ApiCertificates, SSH_KINDS } from './ApiCertificates';
+import { ApiCertificates, ASSISTANT_KINDS } from './ApiCertificates';
 import { applyEvent, canCarryOn, costNote, diagnosisIdOf, groundingLine, isChatShortcut, itemsFromHistory, lacksKey, saysNoKey, tokens, withoutUnsent, withoutWaiting, type ChatItem, type KeyedProvider, type Table } from '../lib/aiChat';
 import { agreeToSend, agreementFor } from '../lib/aiConsent';
 import { CORNER, clampButton, clampSize, cornerRoom, inCorner, isDrag, nudgeSize, readPoint, readSize, resizeFrom, type Edge, type Point, type Size } from '../lib/aiChatFrame';
@@ -756,7 +756,7 @@ export function AiChat({ room }: { room: number }) {
         />
       )}
       <JobStateNote changed={items.length} />
-      <ApiCertificates only={SSH_KINDS} watch={`${items.length}|${running}`} />
+      <ApiCertificates only={ASSISTANT_KINDS} watch={`${items.length}|${running}`} />
       <div
         className="cv-ai-chat-body"
         ref={body}

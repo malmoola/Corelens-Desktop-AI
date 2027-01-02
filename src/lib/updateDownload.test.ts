@@ -338,9 +338,19 @@ describe('what a build is searched for before it is handed on', () => {
     for (const file of under('.github')) {
       expect(read(file), file).not.toMatch(/FLAGGED|do-not-install/);
     }
-    // Nothing is uploaded once a step has failed.
+    // Nothing is uploaded once a step has failed, but the one file a flagged
+    // installer is sealed in, which only the publisher's key opens.
+    const sealed = steps(the('bundle')).filter((s) => /held\//.test(s));
+    const [seals, uploads] = [sealed[0]!, sealed[1]!];
+    expect(sealed).toHaveLength(2);
+    for (const step of sealed) expect(step.match(/^ *if: .*$/gm)?.map((l) => l.trim())).toEqual(["if: failure() && steps.scan.outputs.flagged == 'true'"]);
+    expect(seals).toMatch(/openssl cms -encrypt -binary -aes-256-cbc [^]* \.github\/held-installer\.pem\n/);
+    expect(uploads).toMatch(/^uses: actions\/upload-artifact@/);
+    expect(uploads.match(/path: .*/g)).toEqual(['path: held/installer.cms']);
+    expect(read('.github/held-installer.pem')).toMatch(/^-----BEGIN CERTIFICATE-----\n/);
+    expect(read('.github/held-installer.pem')).not.toContain('PRIVATE KEY');
     for (const [name, job] of Object.entries(all)) {
-      for (const step of steps(job).filter((s) => /upload-artifact/.test(s))) {
+      for (const step of steps(job).filter((s) => /upload-artifact/.test(s) && s !== uploads)) {
         if (/\$\{\{ runner\.temp \}\}|logs?\b|results/i.test(step) && !/\.(exe|dmg|msi|AppImage|deb|tar\.gz)\b/.test(step)) continue;
         expect(step, name).not.toMatch(/if: [^\n]*(failure|always)\(\)/);
       }

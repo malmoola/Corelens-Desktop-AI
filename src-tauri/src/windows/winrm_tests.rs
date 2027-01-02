@@ -114,6 +114,78 @@ async fn a_certificate_that_does_not_hold_is_sent_no_login() {
     }
 }
 
+/// A certificate this computer does not accept waits for the person; the
+/// login goes once they approve that one, and not to another shown later.
+#[tokio::test]
+async fn an_approved_certificate_is_sent_the_login_and_another_is_not() {
+    let waiting = |state: &AppState| -> i64 {
+        let conn = state.db.lock().unwrap();
+        conn.query_row("SELECT count(*) FROM api_certificates_waiting", [], |r| {
+            r.get(0)
+        })
+        .unwrap()
+    };
+    let state = desk("https");
+    let server = Fake::https(LOGIN, PASSWORD, Says::ok("ready"), Shows::AnotherName).await;
+    way::seam::set(&state, server.port, None);
+    let fingerprint = corelens_winrm::fingerprint(server.certificate.as_ref().unwrap());
+
+    let said = asked(&state, get_date()).await.unwrap_err();
+    assert!(
+        said.contains(&fingerprint) && said.contains("no login was sent"),
+        "{said}"
+    );
+    let shown = typed(&state, "p1", &found(&state)).await.err().unwrap();
+    let shown = for_person(shown);
+    assert!(shown.contains("connect again") && !shown.contains("The engineer"));
+    assert_eq!(server.seen().requests.len(), 0);
+
+    crate::api_certificates::approve_waiting_for_tests(
+        &state,
+        "p1",
+        "winrm",
+        "127.0.0.1",
+        5986,
+        &fingerprint,
+    );
+    assert_eq!(asked(&state, get_date()).await.unwrap(), "ready");
+    assert_eq!(server.seen().logins, 1);
+
+    // Another machine, or a renewed certificate, at the same address.
+    let other = Fake::https(LOGIN, PASSWORD, Says::ok("ready"), Shows::AnotherName).await;
+    way::seam::set(&state, other.port, None);
+    let said = asked(&state, get_date()).await.unwrap_err();
+    assert!(said.contains("another certificate"), "{said}");
+    assert!(!for_person(said).contains("the engineer"));
+    assert_eq!(other.seen().requests.len(), 0);
+    assert_eq!(
+        waiting(&state),
+        0,
+        "it is not offered in the old one's place"
+    );
+}
+
+/// Approving a WinRM certificate approves no SSH host key, and the other way.
+#[tokio::test]
+async fn a_certificate_approved_for_winrm_is_no_approval_over_ssh() {
+    let state = desk("https");
+    own_login(&state, "");
+    let server = Fake::https(LOGIN, PASSWORD, Says::ok("ready"), Shows::AnotherName).await;
+    way::seam::set(&state, server.port, None);
+    asked(&state, get_date()).await.unwrap_err();
+    let fingerprint = corelens_winrm::fingerprint(server.certificate.as_ref().unwrap());
+    crate::api_certificates::approve_waiting_for_tests(
+        &state,
+        "p1",
+        "winrm",
+        "127.0.0.1",
+        5986,
+        &fingerprint,
+    );
+    choose(&state, "ssh");
+    assert!(approved_for_a_plan(&state, &found(&state)).is_err());
+}
+
 #[tokio::test]
 async fn a_server_set_to_http_says_so_with_what_it_read() {
     let state = desk("http");

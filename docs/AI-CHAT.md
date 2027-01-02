@@ -352,8 +352,10 @@ service, on the device's SSH port: 22 unless you set another on the device.
 The server's host key is checked before the login is sent. The first time,
 no login goes out: the key waits under SSH host keys in the project's Settings
 until you approve it, which the assistant cannot do for you. A server that
-later shows another key is sent nothing. There is no other way in and no setting that
-chooses one. Where SSH is not switched on, nothing is sent and the answer
+later shows another key is sent nothing. WinRM is used in place of SSH only for
+a server you chose it for in its inspector (user guide, **Windows servers:
+WinRM**); its certificate is checked, or approved by you, before the login is
+sent. The assistant cannot choose the way, and no other is tried. Where SSH is not switched on, nothing is sent and the answer
 says so.
 
 **Switching SSH on, and off again.** The user guide's section **Windows
@@ -364,7 +366,8 @@ card reminds you to switch SSH off again if it was switched on for that work
 alone.
 
 **On a plan's card.** Every step for a Windows server says that it goes to
-that server over SSH, beside the exact lines, before you approve. The record
+that server over SSH, or over WinRM where you chose it, beside the exact
+lines, before you approve. The record
 of the step says the same.
 
 **How a command reaches PowerShell.** Corelens opens no terminal on the

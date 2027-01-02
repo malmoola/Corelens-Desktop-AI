@@ -24,6 +24,8 @@ type CmdResult<T> = Result<T, String>;
 
 /// What a Windows server's approval is kept under in the project's host keys.
 pub(crate) const WINDOWS_PREFIX: &str = "windows:";
+/// What the certificate of a Windows server's WinRM is kept under there.
+pub(crate) const WINRM_PREFIX: &str = "winrm:";
 const TLS_PREFIX: &str = "tls:";
 
 /// The most that wait in one project: the oldest go first. A run through a
@@ -34,8 +36,9 @@ const MOST: i64 = 500;
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WaitingCertificate {
-    /// `api`, a certificate; `windows`, the SSH host key of a Windows
-    /// server; or `ssh`, that of a device.
+    /// `api`, a certificate; `winrm`, that of a Windows server's WinRM;
+    /// `windows`, the SSH host key of a Windows server; or `ssh`, that of
+    /// a device.
     pub kind: &'static str,
     /// The address whose API showed it.
     pub host: String,
@@ -114,6 +117,26 @@ pub(crate) fn wait_for_server(
     );
 }
 
+/// Keeps the certificate (DER) a Windows server's WinRM showed for the
+/// person to look at.
+pub(crate) fn wait_for_winrm(
+    state: &AppState,
+    project: &str,
+    address: &str,
+    port: u16,
+    certificate: &[u8],
+) {
+    wait_for(
+        state,
+        project,
+        &AwaitsApproval {
+            host: format!("{WINRM_PREFIX}{address}"),
+            port,
+            certificate: corelens_collect::api::conntest::cert_info(certificate),
+        },
+    );
+}
+
 /// Keeps the SSH host key of a device for the person to look at.
 pub(crate) fn wait_for_device(
     state: &AppState,
@@ -182,12 +205,18 @@ fn list(conn: &Connection, project: &str) -> rusqlite::Result<Vec<WaitingCertifi
         let id: String = r.get(0)?;
         let (kind, rest) = if let Some(rest) = id.strip_prefix(WINDOWS_PREFIX) {
             ("windows", rest)
+        } else if let Some(rest) = id.strip_prefix(WINRM_PREFIX) {
+            ("winrm", rest)
         } else if let Some(rest) = id.strip_prefix(TLS_PREFIX) {
             ("api", rest)
         } else {
             ("ssh", id.as_str())
         };
-        let usual = if kind == "api" { 443 } else { 22 };
+        let usual = match kind {
+            "api" => 443,
+            "winrm" => corelens_winrm::HTTPS_PORT,
+            _ => 22,
+        };
         let (host, port) = rest
             .rsplit_once(':')
             .map(|(h, p)| (h.to_string(), p.parse().unwrap_or(usual)))
@@ -236,6 +265,7 @@ pub fn api_certificate_decide(
     let prefix = match kind.as_str() {
         "api" => TLS_PREFIX,
         "windows" => WINDOWS_PREFIX,
+        "winrm" => WINRM_PREFIX,
         "ssh" => "",
         _ => return Err("That is not something that waits for an approval.".into()),
     };
@@ -304,7 +334,11 @@ pub(crate) fn approve_waiting_for_tests(
     let waiting = list(&conn, project).unwrap();
     assert_eq!(waiting.len(), 1, "{waiting:?}");
     assert_eq!(waiting[0].kind, kind);
-    let prefix = if kind == "ssh" { "" } else { WINDOWS_PREFIX };
+    let prefix = match kind {
+        "ssh" => "",
+        "winrm" => WINRM_PREFIX,
+        _ => WINDOWS_PREFIX,
+    };
     decide(&conn, project, prefix, address, port, key, true).unwrap();
 }
 

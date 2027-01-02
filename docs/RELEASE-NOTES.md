@@ -2,9 +2,14 @@
 
 Newest first.
 
-## 2.36.2 — 2027-01-01
+## 2.36.3 — 2027-01-02
 
 **Added**
+- **A Windows server can be reached over WinRM**, where you choose it for
+  that server in its inspector, under **Connect over**. SSH stays the
+  default. Over HTTPS the server's certificate is checked; one this computer
+  does not trust is shown with its fingerprint, and no login is sent until
+  you approve it. HTTP asks first and is for a network you trust.
 - **Is there a newer release for a firewall?** Inventory's **Check for newer
   releases** asks each FortiGate and Palo Alto firewall which releases it is
   offered and shows the newest one in the train it runs. Ask AI answers the

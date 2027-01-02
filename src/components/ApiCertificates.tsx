@@ -4,14 +4,17 @@ import { t } from '../i18n';
 import { ipc, isDesktop, type WaitingCertificate } from '../lib/ipc';
 import { problemText } from '../lib/problem';
 
-const APPROVED = { api: 'apiCertificates.approved', windows: 'apiCertificates.approvedWindows', ssh: 'apiCertificates.approvedDevice' } as const;
-const HINT = { api: 'apiCertificates.approveHint', windows: 'apiCertificates.approveWindowsHint', ssh: 'apiCertificates.approveDeviceHint' } as const;
+const APPROVED = { api: 'apiCertificates.approved', winrm: 'apiCertificates.approvedWinRm', windows: 'apiCertificates.approvedWindows', ssh: 'apiCertificates.approvedDevice' } as const;
+const HINT = { api: 'apiCertificates.approveHint', winrm: 'apiCertificates.approveWinRmHint', windows: 'apiCertificates.approveWindowsHint', ssh: 'apiCertificates.approveDeviceHint' } as const;
 /** The kinds an assistant's session waits on. Kept here, so that the list stays the same one from drawing to drawing. */
-export const SSH_KINDS = ['windows', 'ssh'] as const;
-export const WINDOWS_ONLY = ['windows'] as const;
+export const ASSISTANT_KINDS = ['windows', 'winrm', 'ssh'] as const;
+export const WINDOWS_ONLY = ['windows', 'winrm'] as const;
+/** The port not worth showing: the usual one of each kind. */
+const USUAL = { api: 443, winrm: 5986, windows: 22, ssh: 22 } as const;
 
 /**
- * The certificates of device APIs, the SSH host keys of machines a Windows
+ * The certificates of device APIs and of Windows servers reached over
+ * WinRM, the SSH host keys of machines a Windows
  * login would go to, and those of devices an assistant would sign in to,
  * that were met for the first time. No login
  * is sent to one until the person approves it here, by the fingerprint shown.
@@ -60,9 +63,10 @@ export function ApiCertificates({ watch, only, onApproved }: { watch: unknown; o
             <tbody>
               {waiting.map((c) => (
                 <tr key={`${c.kind}:${c.host}:${c.port}`} data-host={c.host}>
-                  <td className="cv-mono">{c.port === (c.kind === 'api' ? 443 : 22) ? c.host : `${c.host}:${c.port}`}</td>
+                  <td className="cv-mono">{c.port === USUAL[c.kind] ? c.host : `${c.host}:${c.port}`}</td>
                   <td>
-                    <div>{c.kind !== 'api' ? t(c.kind === 'windows' ? 'apiCertificates.windowsKey' : 'apiCertificates.deviceKey') : t('apiCertificates.named', { subject: c.certificate.subject || '?', issuer: c.certificate.issuer || '?' })}</div>
+                    {c.kind === 'winrm' && <div>{t('apiCertificates.winRmCertificate')}</div>}
+                    <div>{c.kind === 'windows' || c.kind === 'ssh' ? t(c.kind === 'windows' ? 'apiCertificates.windowsKey' : 'apiCertificates.deviceKey') : t('apiCertificates.named', { subject: c.certificate.subject || '?', issuer: c.certificate.issuer || '?' })}</div>
                     {c.certificate.validUntil && (
                       <div className={c.certificate.expired ? 'cv-warn' : undefined}>
                         {t(c.certificate.expired ? 'apiCertificates.expired' : 'apiCertificates.until', { when: c.certificate.validUntil })}

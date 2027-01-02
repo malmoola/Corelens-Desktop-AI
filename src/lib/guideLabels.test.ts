@@ -163,6 +163,15 @@ describe('the labels the guide names', () => {
     expect(en['plan.closeAccess']).toContain(title);
   });
 
+  it('says how WinRM is chosen for a server and its certificate compared', () => {
+    const title = 'Windows servers: WinRM';
+    expect(searchHelp(sections, 'WinRM').map((s) => s.title)).toContain(title);
+    const code = byTitle.get(title)!.blocks.flatMap((b) => (b.kind === 'code' ? b.lines : []));
+    expect(code.join('\n')).toContain('Get-ChildItem Cert:\\LocalMachine\\My');
+    const text = guide.replace(/\s+/g, ' ');
+    for (const label of [en['windowsWay.label'], en['windowsWay.https'], en['windowsWay.http'], en['windowsServer.connect']]) expect(text).toContain(`**${label}**`);
+  });
+
   it('says that local only stops the bridge, in the guide and in Settings', () => {
     const text = guide.replace(/\s+/g, ' ');
     expect(text).toMatch(/It also turns the AI bridge off/);

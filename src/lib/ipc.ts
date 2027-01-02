@@ -3379,7 +3379,7 @@ export type ReleaseChecked = {
   listAgeS: number | null;
   checkedMs: number;
 };
-export type WaitingCertificate = { kind: 'api' | 'windows' | 'ssh'; host: string; port: number; certificate: ManagerCertificate };
+export type WaitingCertificate = { kind: 'api' | 'windows' | 'winrm' | 'ssh'; host: string; port: number; certificate: ManagerCertificate };
 
 export type CredentialSummary = {
   id: string;

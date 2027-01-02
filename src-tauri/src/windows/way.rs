@@ -10,7 +10,7 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
-use corelens_winrm::{Transport, WinRmError};
+use corelens_winrm::{CertProblem, Transport, WinRmError};
 
 use super::session::{self, Failed, Output, Secret, Stop};
 use crate::commands::AppState;
@@ -77,21 +77,23 @@ pub(crate) fn chosen(state: &AppState, project_id: &str, address: &str) -> Over 
         .unwrap_or(Over::Ssh)
 }
 
-/// The port and transport of WinRM `over` HTTPS or HTTP.
-pub(super) fn dial(_state: &AppState, over: Over) -> (u16, Transport) {
+/// The port and transport of WinRM `over` HTTPS or HTTP, `approved` being
+/// the fingerprint of the certificate the person approved for the server.
+pub(super) fn dial(_state: &AppState, over: Over, approved: Option<String>) -> (u16, Transport) {
     #[cfg(test)]
     if let Some((port, authority)) = seam::of(_state) {
         let transport = match over {
             Over::Http => Transport::Http,
-            _ => Transport::Https(corelens_winrm::Trust::system_and(
-                authority.into_iter().collect(),
-            )),
+            _ => Transport::Https(
+                corelens_winrm::Trust::system_and(authority.into_iter().collect())
+                    .approving(approved),
+            ),
         };
         return (port, transport);
     }
     let transport = match over {
         Over::Http => Transport::Http,
-        _ => Transport::https(),
+        _ => Transport::Https(corelens_winrm::Trust::system().approving(approved)),
     };
     (transport.port(), transport)
 }
@@ -164,6 +166,19 @@ impl Link {
             s.close().await;
         }
     }
+}
+
+/// Said where the server's certificate waits for the person: it did not
+/// pass this computer's check, and nobody approved it yet.
+pub(super) fn certificate_waits(name: &str, why: &CertProblem, fingerprint: &str) -> String {
+    format!("{name}: this computer does not accept the server's certificate by itself ({why}), and it has not been approved yet, so no login was sent. Its SHA-256 fingerprint is {fingerprint}. {COMPARE_CERTIFICATE} Corelens did not try unencrypted HTTP or SSH instead.")
+}
+
+pub(super) const COMPARE_CERTIFICATE: &str = "The engineer compares this fingerprint with the server's own and approves the certificate under Settings, Host keys.";
+
+/// Said where a certificate is approved for the server and it showed another.
+pub(super) fn certificate_changed(name: &str, why: &CertProblem, fingerprint: &str) -> String {
+    format!("{name}: the server showed another certificate than the one approved for it, and this computer does not accept it by itself ({why}), so no login was sent. The fingerprint it showed is {fingerprint}. A renewed certificate does this, and so does another machine at that address. If it was renewed, the engineer forgets the old one (winrm: and the server's address) under Settings, Host keys, and the new one is then shown for approval at the next try. Corelens did not try unencrypted HTTP or SSH instead.")
 }
 
 /// Why WinRM did not do what was asked, with what to do about it.

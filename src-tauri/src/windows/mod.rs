@@ -271,6 +271,11 @@ fn approval(address: &str) -> String {
     format!("{}{address}", crate::api_certificates::WINDOWS_PREFIX)
 }
 
+/// What the certificate approved for a server's WinRM is kept under.
+fn certificate_of(address: &str) -> String {
+    format!("{}{address}", crate::api_certificates::WINRM_PREFIX)
+}
+
 /// The host keys `server` may be signed in to with, or why it may not be.
 ///
 /// A Windows login often opens a whole domain, so it goes only to a machine
@@ -345,8 +350,10 @@ fn not_approved(server: &Server, key: &str) -> String {
 /// Whether a plan may name `server`: one not approved yet is refused when
 /// the plan is made, not half way through it. Nothing is contacted.
 ///
-/// Over WinRM the server is known by its certificate, checked each time, or
-/// by nothing over HTTP, which the person chose for it knowing that.
+/// Over WinRM the server is known by its certificate, checked each time and
+/// refused before the login where neither this computer nor the person
+/// accepts it, or by nothing over HTTP, which the person chose for it
+/// knowing that.
 pub(crate) fn approved_for_a_plan(state: &AppState, server: &Server) -> Result<(), String> {
     if server.over != Over::Ssh {
         return Ok(());
@@ -398,7 +405,9 @@ pub(crate) async fn open(
 }
 
 /// Signs in to `server` over WinRM, once. Over HTTPS its certificate is
-/// checked before the login is sent.
+/// checked before the login is sent; one this computer does not accept
+/// waits for the person in the window, and no login is sent until they
+/// approve that very certificate. Nothing an assistant can call approves it.
 async fn winrm(
     state: &AppState,
     project_id: &str,
@@ -413,7 +422,11 @@ async fn winrm(
     if server.over == Over::Http && !server.own_login {
         return Err(format!("{}: {}", server.name, way::HTTP_OWN_LOGIN));
     }
-    let (port, transport) = way::dial(state, server.over);
+    let approved = crate::discovery::load_host_keys(state)?
+        .lock()
+        .map_err(|_| "The approved certificates could not be read.")?
+        .known(&certificate_of(&server.address), server.port);
+    let (port, transport) = way::dial(state, server.over, approved.clone());
     crate::vault_commands::note_use(
         state,
         Some(project_id),
@@ -430,6 +443,25 @@ async fn winrm(
     )
     .await;
     opened.map_err(|e| {
+        if let corelens_winrm::WinRmError::Certificate {
+            why,
+            shown: Some(certificate),
+            ..
+        } = &e
+        {
+            let fingerprint = corelens_winrm::fingerprint(certificate);
+            if approved.is_some() {
+                return way::certificate_changed(&server.name, why, &fingerprint);
+            }
+            crate::api_certificates::wait_for_winrm(
+                state,
+                project_id,
+                &server.address,
+                server.port,
+                certificate,
+            );
+            return way::certificate_waits(&server.name, why, &fingerprint);
+        }
         let failed = Failed::WinRm(e);
         if failed.login_refused() {
             refused(this);
@@ -514,7 +546,7 @@ pub(crate) async fn shell(
 /// What is said to an assistant about a server, said to the person at
 /// the window instead: the assistant is told what the engineer can do,
 /// and the person is the engineer.
-const FOR_PERSON: [(&str, &str); 5] = [
+const FOR_PERSON: [(&str, &str); 7] = [
     (
         "The engineer checks the login saved on the device: ",
         "Check the login saved on the device: ",
@@ -528,6 +560,11 @@ const FOR_PERSON: [(&str, &str); 5] = [
         "The engineer compares it with the server's own and approves it under Settings, Host keys.",
         "Compare it with the server's own (on the server: ssh-keygen -lf C:\\ProgramData\\ssh\\ssh_host_ed25519_key.pub), approve it under Settings, Host keys, and connect again.",
     ),
+    (
+        way::COMPARE_CERTIFICATE,
+        "Compare this fingerprint with the server's own, approve the certificate above or under Settings, Host keys, and connect again. How to use Corelens says how to read it on the server, under Windows servers: WinRM.",
+    ),
+    ("the engineer forgets the old one", "forget the old one"),
     (
         "Ask the engineer which is for ",
         "Save the right one on the device itself, in its inspector, with This is a Windows server's login ticked; that is the one used for ",

@@ -67,7 +67,7 @@ use tokio::time::{timeout, Instant};
 use zeroize::Zeroizing;
 
 use ntlm::{Bound, Fresh, NtlmError, Seal};
-pub use tls::{CertProblem, Trust};
+pub use tls::{fingerprint, CertProblem, Trust};
 
 /// WinRM's port for HTTPS.
 pub const HTTPS_PORT: u16 = 5986;
@@ -127,7 +127,12 @@ pub enum WinRmError {
     #[error("{0} did not answer on port {1}: remote management (WinRM) is off there, or a firewall is in the way")]
     Unreachable(String, u16),
     #[error("the certificate {host} showed was not accepted, so nothing was sent to it: {why}")]
-    Certificate { host: String, why: CertProblem },
+    Certificate {
+        host: String,
+        why: CertProblem,
+        /// The certificate, where the person may approve it.
+        shown: Option<Vec<u8>>,
+    },
     #[error("a secure connection to {0} on port {1} could not be made: {2}")]
     Tls(String, u16, String),
     #[error("the server refused this login. It was tried once and not again, so that the account is not locked")]
@@ -1051,6 +1056,37 @@ mod tests {
             assert_eq!(seen.connections, 1);
             assert!(seen.requests.is_empty(), "{:?}", seen.requests);
             assert_eq!(seen.logins, 0);
+        }
+    }
+
+    /// The certificate the person approved is accepted for what it is, and
+    /// the login is bound to it; any other still fails, shown to be looked at.
+    #[tokio::test]
+    async fn an_approved_certificate_is_accepted_and_no_other() {
+        for shows in [Shows::Valid, Shows::AnotherName, Shows::Expired] {
+            let server = Fake::https(LOGIN, WORD, Says::ok("ready\r\n"), shows).await;
+            let certificate = server.certificate.clone().unwrap();
+            let approving = |fp: String| Transport::Https(Trust::system().approving(Some(fp)));
+
+            let other = approving(fingerprint(b"another certificate"));
+            let refused = dial(&server, &other).await.err().unwrap();
+            let WinRmError::Certificate { shown, .. } = &refused else {
+                panic!("{refused:?}");
+            };
+            assert_eq!(shown.as_ref(), Some(&certificate), "{shows:?}");
+            assert_eq!(settled(&server).await.requests.len(), 0, "{shows:?}");
+
+            let approved = approving(fingerprint(&certificate));
+            let mut s = dial(&server, &approved).await.unwrap();
+            let out = s
+                .run("Get-Date", &[], Duration::from_secs(20))
+                .await
+                .unwrap();
+            assert_eq!(out.stdout, "ready\n");
+            assert_eq!(
+                server.seen().channel.as_deref(),
+                Some(&ntlm::bindings_hash(&tls::end_point(&certificate))[..])
+            );
         }
     }
 

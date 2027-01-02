@@ -3668,11 +3668,14 @@ out: the key is shown, and you approve it under **SSH host keys** in the
 project's Settings (or on the SSH tab) after comparing it with the server's
 own, which `ssh-keygen -lf C:\ProgramData\ssh\ssh_host_ed25519_key.pub`
 prints there. Windows logins go only to machines approved this way, and one
-that later shows another key is sent nothing. There is
-no other way in and nothing to choose: where SSH is not switched on, nothing
-is sent and the answer says so. The section "Windows servers: switching SSH
-on", below, says how the server's administrator switches it on and off
-again.
+that later shows another key is sent nothing. Where SSH is not switched on,
+nothing is sent and the answer says so. The section "Windows servers:
+switching SSH on", below, says how the server's administrator switches it on
+and off again.
+
+A server that is managed over WinRM can be reached that way instead, where
+you choose it for that one server: see "Windows servers: WinRM", below. No
+way is ever tried in place of the one chosen.
 
 The device's inspector says the same under **Windows server: how Corelens
 connects**, on a device drawn as a server or one whose own login is a
@@ -3680,12 +3683,12 @@ Windows login. When a plan on a Windows server has ended, its card reminds
 you to switch SSH off again if it was switched on for that work alone.
 
 You can also type into a Windows server yourself. Right-click a device drawn
-as a server and choose **Connect** → **SSH to this Windows server**, or
+as a server and choose **Connect** → **Session on this Windows server**, or
 press **Open a session in the terminal** in the device's inspector under
 **Windows server: how Corelens connects**. A tab opens in the terminal like
-any other SSH session. It signs in the way Ask AI does: with the Windows
-login saved for that server and no other, once, with the host key checked
-first. No login of a network device is offered to the server, and a login
+any other session. It signs in the way Ask AI does: with the Windows
+login saved for that server and no other, once, with the host key or the
+certificate checked first. No login of a network device is offered to the server, and a login
 saved for Windows servers is not offered to a network device. The device has
 to be in the saved project. What you type is yours: Corelens checks and
 approves nothing in a terminal session. `exit` ends the session.
@@ -3697,9 +3700,9 @@ needed)". An incident report can be written from it.
 
 ## Windows servers: switching SSH on
 
-Corelens reaches a Windows server over SSH and no other way: Ask AI's reads,
-an approved plan's steps and the terminal's session all go through the
-server's own OpenSSH service. This section is for the server's
+Corelens reaches a Windows server over SSH unless you chose WinRM for it
+(see "Windows servers: WinRM"): Ask AI's reads, an approved plan's steps and
+the terminal's session all go through the server's own OpenSSH service. This section is for the server's
 administrator. Every command here is run on the server by a person. Corelens
 runs none of them.
 
@@ -3935,6 +3938,55 @@ Corelens starts PowerShell under the server's own execution policy and does
 not override it. If a command fails because that policy stopped a module
 from loading, the answer says so; on the server,
 `Get-ExecutionPolicy -List` shows which policy applies and where it is set.
+
+## Windows servers: WinRM
+
+WinRM is the remote management Windows Server has switched on by itself.
+Corelens uses it only for a server you choose it for. Ask AI, a plan and an
+assistant cannot choose it.
+
+1. Select the server on the diagram. In its inspector, open **Windows
+   server: how Corelens connects**.
+2. Under **Connect over**, choose **WinRM, HTTPS (port 5986)**.
+3. Press **Open a session in the terminal**, or ask Ask AI to read the
+   server.
+
+The choice belongs to that address, in that project, on this computer. If
+it does not work, Corelens says why and tries nothing else.
+
+### The server's certificate
+
+Over HTTPS the server shows a certificate, and it is checked before the
+login is sent. One that names the address you use, is in date and comes from
+an authority this computer trusts is accepted.
+
+Any other, such as one from your own domain's authority or one the server
+made itself, is shown to you with its names and its SHA-256 fingerprint. No
+login is sent until you approve it, on the terminal's tab, in Ask AI or under
+**SSH host keys** in the project's Settings. Compare the fingerprint first.
+On the server, in PowerShell opened as Administrator, this lists its
+certificates with theirs:
+
+```
+Get-ChildItem Cert:\LocalMachine\My | ForEach-Object { $_.Subject; [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($_.RawData)).Replace("-", "").ToLower() }
+```
+
+An approved certificate is accepted by its fingerprint alone, whatever name
+or dates it holds. When the server shows another one, no login is sent. If
+its certificate was renewed, forget the old one under **SSH host keys** (the
+line that begins with `winrm:`), connect again and approve the new one. A
+certificate Windows or macOS reports as revoked is never accepted.
+
+Port 5986 is not open on every server. Its administrator sets up the HTTPS
+listener; Corelens changes nothing there.
+
+### Unencrypted HTTP
+
+**WinRM, unencrypted HTTP (port 5985)** asks before it is kept. No
+certificate says who answers, and a machine at that address can capture the
+login attempt and try it on other servers. Only the login saved on the
+device itself is sent. Use it on a network you trust, and prefer HTTPS or
+SSH.
 
 ## Investigations: how an assistant connected through MCP reaches a device
 

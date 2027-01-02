@@ -69,7 +69,10 @@ await page.addInitScript(({ p }) => {
       if (cmd === "set_setting") { (window.__kept ??= {})[args.key] = args.value ?? undefined; return Promise.resolve(); }
       if (cmd === "vault_status") return Promise.resolve({ exists: true, unlocked: true, credentials: 1, minimumPassphrase: 12, keptInKeychain: true });
       if (cmd === "list_credentials") return Promise.resolve([{ id: "cred-w", label: "Servers", kind: "windows", username: "EXAMPLE\\reader", detail: "", hasSecondSecret: false }]);
+      if (cmd === "server_open" && window.__refuse) return Promise.reject(window.__refuse);
       if (cmd === "server_open") return Promise.resolve(`ssh-${++sessions}`);
+      if (cmd === "api_certificates_waiting") return Promise.resolve(window.__waiting ?? []);
+      if (cmd === "api_certificate_decide") { window.__waiting = []; window.__refuse = undefined; return Promise.resolve(); }
       if (cmd === "app_info") return Promise.resolve({ version: "2.35.0", dataDir: "/nowhere", documentVersion: 1 });
       if (cmd === "mcp_status") return Promise.resolve({ enabled: false, listening: false, error: null, executable: "x", setups: [] });
       if (cmd === "ai_settings") return Promise.resolve({ chatEnabled: false, agreed: false, provider: "anthropic", models: { anthropic: "x", openai: "x", ollama: "x" }, keys: { anthropic: false, openai: false } });
@@ -87,7 +90,7 @@ await page.locator(".cv-project-open").first().click();
 await settle(page);
 
 const calls = (cmd) => page.evaluate((c) => window.__calls.filter((x) => x.cmd === c).map((x) => x.args), cmd);
-const ENTRY = "SSH to this Windows server";
+const ENTRY = "Session on this Windows server";
 // A device's Connect menu, opened by the pointer.
 const connectMenu = async (id) => {
   await page.keyboard.press("Escape");
@@ -179,6 +182,26 @@ await settle(page);
   await button.click();
   await until(async () => (await calls("server_open")).length, (n) => n === 3);
   check("it opens a session on that server", (await calls("server_open")).at(-1)?.deviceId === "srv");
+}
+
+// A server over WinRM whose certificate this computer does not accept by
+// itself: shown with its names and fingerprint where the session was asked
+// for, and the session opens once that certificate is approved.
+{
+  const print = "ab".repeat(32);
+  await page.evaluate((fingerprint) => {
+    window.__refuse = "SRV-A: the certificate waits for your approval, so no login was sent.";
+    window.__waiting = [{ kind: "winrm", host: "192.0.2.20", port: 5986, certificate: { fingerprint, subject: "CN=srv-a.example.net", issuer: "CN=Example Root", validFrom: "2027-01-01 00:00 UTC", validUntil: "2028-01-01 00:00 UTC", expired: false } }];
+  }, print);
+  await page.locator('[data-region="windows-server"] button').first().click();
+  await settle(page);
+  const row = page.locator('[data-region="api-certificates"] tr[data-host="192.0.2.20"]').first();
+  const said = await row.innerText().catch(() => "");
+  check("a WinRM certificate that waits is shown with its names and fingerprint", /WinRM/.test(said) && /srv-a\.example\.net/.test(said) && /Example Root/.test(said) && said.includes(print), said);
+  await row.locator('[data-action="api-certificate-approve"]').click();
+  await settle(page);
+  check("approving it names that certificate and no other", JSON.stringify((await calls("api_certificate_decide")).at(-1)) === JSON.stringify({ kind: "winrm", host: "192.0.2.20", port: 5986, fingerprint: print, approve: true }), JSON.stringify(await calls("api_certificate_decide")));
+  check("and the list is empty after it", (await page.locator('[data-region="api-certificates"] tr[data-host]').count()) === 0);
 }
 
 await browser.close();

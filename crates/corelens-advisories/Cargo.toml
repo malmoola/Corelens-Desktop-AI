@@ -1,6 +1,6 @@
 [package]
 name = "corelens-advisories"
-version = "2.36.2"
+version = "2.36.3"
 authors = ["Ritaj LLC"]
 edition = "2021"
 rust-version = "1.90"

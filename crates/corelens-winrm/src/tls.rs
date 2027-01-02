@@ -3,20 +3,24 @@
 //!
 //! The server's certificate is checked the way this computer checks any
 //! server's: it has to chain to an authority the computer trusts and be
-//! valid, now, for the name or address that was connected to. Nothing
-//! here turns that check off, and nothing is sent to a server that fails
-//! it: the check is part of the handshake, which ends before the first
-//! request is written.
+//! valid, now, for the name or address that was connected to. One that
+//! fails is accepted only where the person approved that very certificate
+//! before, by its SHA-256 fingerprint ([`Trust::approving`]), and never
+//! where it was revoked or cannot be read. Nothing is sent to a server
+//! whose certificate is not accepted: the check is part of the handshake,
+//! which ends before the first request is written. Either way the server
+//! proves in the handshake that it holds the certificate's key.
 //!
 //! The channel binding is RFC 5929's `tls-server-end-point`, as MS-NLMP
 //! takes it. It is built from those documents and has not been checked
 //! against a server that enforces it.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use rustls::pki_types::{CertificateDer, ServerName};
-use rustls::CertificateError;
+use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
+use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
+use rustls::{CertificateError, DigitallySignedStruct, SignatureScheme};
 use sha2::{Digest, Sha256, Sha384, Sha512};
 use tokio::net::TcpStream;
 use tokio::time::timeout;
@@ -25,10 +29,12 @@ use tokio_rustls::client::TlsStream;
 use crate::ntlm::{self, Bound};
 use crate::WinRmError;
 
-/// The authorities a server's certificate may chain to: this computer's.
+/// The authorities a server's certificate may chain to: this computer's;
+/// and the one certificate the person approved for the server.
 #[derive(Debug, Clone, Default)]
 pub struct Trust {
     extra: Vec<CertificateDer<'static>>,
+    approved: Option<String>,
 }
 
 impl Trust {
@@ -43,7 +49,103 @@ impl Trust {
     pub fn system_and(authorities: Vec<Vec<u8>>) -> Trust {
         Trust {
             extra: authorities.into_iter().map(CertificateDer::from).collect(),
+            approved: None,
         }
+    }
+
+    /// Accepts besides, for this server, the certificate whose fingerprint
+    /// ([`fingerprint`]) the person approved.
+    pub fn approving(mut self, fingerprint: Option<String>) -> Trust {
+        self.approved = fingerprint;
+        self
+    }
+}
+
+/// A certificate's fingerprint: the lower-case hex SHA-256 of its DER.
+pub fn fingerprint(certificate: &[u8]) -> String {
+    Sha256::digest(certificate)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// This computer's check, and the approved certificate where that fails.
+#[derive(Debug)]
+struct Checked {
+    system: Arc<dyn ServerCertVerifier>,
+    approved: Option<String>,
+    /// The certificate that was not accepted, for the person to look at.
+    refused: Arc<Mutex<Option<Vec<u8>>>>,
+}
+
+impl ServerCertVerifier for Checked {
+    fn verify_server_cert(
+        &self,
+        end_entity: &CertificateDer<'_>,
+        intermediates: &[CertificateDer<'_>],
+        server_name: &ServerName<'_>,
+        ocsp_response: &[u8],
+        now: UnixTime,
+    ) -> Result<ServerCertVerified, rustls::Error> {
+        let why = match self.system.verify_server_cert(
+            end_entity,
+            intermediates,
+            server_name,
+            ocsp_response,
+            now,
+        ) {
+            Ok(held) => return Ok(held),
+            Err(why) => why,
+        };
+        if may_be_approved(&why) {
+            let shown = fingerprint(end_entity.as_ref());
+            if self
+                .approved
+                .as_ref()
+                .is_some_and(|a| a.eq_ignore_ascii_case(&shown))
+            {
+                return Ok(ServerCertVerified::assertion());
+            }
+            *self.refused.lock().unwrap_or_else(|e| e.into_inner()) =
+                Some(end_entity.as_ref().to_vec());
+        }
+        Err(why)
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        self.system.verify_tls12_signature(message, cert, dss)
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        self.system.verify_tls13_signature(message, cert, dss)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        self.system.supported_verify_schemes()
+    }
+}
+
+/// Whether the person may accept a certificate this computer does not:
+/// not one that was revoked, and not one that could not be read.
+fn may_be_approved(why: &rustls::Error) -> bool {
+    match why {
+        rustls::Error::InvalidCertificate(why) => !matches!(
+            why,
+            CertificateError::Revoked
+                | CertificateError::BadEncoding
+                | CertificateError::BadSignature
+        ),
+        _ => false,
     }
 }
 
@@ -92,10 +194,13 @@ fn problem(e: &CertificateError) -> CertProblem {
     }
 }
 
-fn config(trust: &Trust) -> Result<rustls::ClientConfig, String> {
+fn config(
+    trust: &Trust,
+    refused: &Arc<Mutex<Option<Vec<u8>>>>,
+) -> Result<rustls::ClientConfig, String> {
     let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     // The system's verifier, which checks the chain, the dates and the
-    // name. It is the only verifier a session is ever given.
+    // name. Every session is given it, inside [`Checked`].
     let verifier = if trust.extra.is_empty() {
         rustls_platform_verifier::Verifier::new(provider.clone())
     } else {
@@ -109,7 +214,11 @@ fn config(trust: &Trust) -> Result<rustls::ClientConfig, String> {
         .with_safe_default_protocol_versions()
         .map_err(|e| e.to_string())?
         .dangerous()
-        .with_custom_certificate_verifier(Arc::new(verifier))
+        .with_custom_certificate_verifier(Arc::new(Checked {
+            system: Arc::new(verifier),
+            approved: trust.approved.clone(),
+            refused: Arc::clone(refused),
+        }))
         .with_no_client_auth())
 }
 
@@ -123,7 +232,8 @@ pub(crate) async fn open(
     within: Duration,
 ) -> Result<(TlsStream<TcpStream>, Bound), WinRmError> {
     let failed = |why: String| WinRmError::Tls(host.to_string(), port, why);
-    let config = config(trust).map_err(failed)?;
+    let refused = Arc::new(Mutex::new(None));
+    let config = config(trust, &refused).map_err(failed)?;
     let name = ServerName::try_from(host.to_string())
         .map_err(|_| failed("its name is not one a certificate can be checked against".into()))?;
     let connector = tokio_rustls::TlsConnector::from(Arc::new(config));
@@ -138,6 +248,7 @@ pub(crate) async fn open(
                 Some(rustls::Error::InvalidCertificate(why)) => WinRmError::Certificate {
                     host: host.to_string(),
                     why: problem(why),
+                    shown: refused.lock().unwrap_or_else(|e| e.into_inner()).take(),
                 },
                 Some(other) => failed(other.to_string()),
                 None => failed(e.to_string()),
@@ -251,6 +362,67 @@ fn signature_hash(certificate: &[u8]) -> Hash {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_revoked_or_unreadable_certificate_is_not_for_approval() {
+        let refused = |why| may_be_approved(&rustls::Error::InvalidCertificate(why));
+        assert!(refused(CertificateError::UnknownIssuer));
+        assert!(refused(CertificateError::NotValidForName));
+        assert!(refused(CertificateError::Expired));
+        assert!(!refused(CertificateError::Revoked));
+        assert!(!refused(CertificateError::BadEncoding));
+        assert!(!refused(CertificateError::BadSignature));
+        assert!(!may_be_approved(&rustls::Error::DecryptError));
+    }
+
+    /// Approved or not, a revoked certificate is refused.
+    #[test]
+    fn an_approval_does_not_outlast_a_revocation() {
+        #[derive(Debug)]
+        struct Revoked;
+        impl ServerCertVerifier for Revoked {
+            fn verify_server_cert(
+                &self,
+                _: &CertificateDer<'_>,
+                _: &[CertificateDer<'_>],
+                _: &ServerName<'_>,
+                _: &[u8],
+                _: UnixTime,
+            ) -> Result<ServerCertVerified, rustls::Error> {
+                Err(rustls::Error::InvalidCertificate(CertificateError::Revoked))
+            }
+            fn verify_tls12_signature(
+                &self,
+                _: &[u8],
+                _: &CertificateDer<'_>,
+                _: &DigitallySignedStruct,
+            ) -> Result<HandshakeSignatureValid, rustls::Error> {
+                Err(rustls::Error::DecryptError)
+            }
+            fn verify_tls13_signature(
+                &self,
+                _: &[u8],
+                _: &CertificateDer<'_>,
+                _: &DigitallySignedStruct,
+            ) -> Result<HandshakeSignatureValid, rustls::Error> {
+                Err(rustls::Error::DecryptError)
+            }
+            fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+                Vec::new()
+            }
+        }
+        let refused = Arc::new(Mutex::new(None));
+        let checked = Checked {
+            system: Arc::new(Revoked),
+            approved: Some(fingerprint(b"certificate")),
+            refused: Arc::clone(&refused),
+        };
+        let name = ServerName::try_from("server.example").unwrap();
+        let shown = CertificateDer::from(b"certificate".to_vec());
+        let said = checked.verify_server_cert(&shown, &[], &name, &[], UnixTime::now());
+        assert!(said.is_err());
+        assert!(refused.lock().unwrap().is_none());
+    }
 
     /// A certificate's outline: a signed part, the algorithm, a signature.
     fn outline(algorithm: &[u8]) -> Vec<u8> {

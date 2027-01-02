@@ -168,13 +168,15 @@ the window as a Windows server of yours (a key kept earlier for a device with
 its own Windows login still counts). A machine met for the first time is sent
 nothing, and neither is one that later shows another key. A read that would
 have the server sign in to a share or to another server is refused unless
-that server is a device of the project. There is no second transport and no setting that
-chooses one, so no assistant, plan, tool or document can change how a server
-is reached. The login is the one saved for Windows servers, a kind of its
+that server is a device of the project. WinRM is a second way in, used only
+for a server the person chose it for in the window. The choice is kept on
+this computer, apart from the project's document, so no assistant, plan,
+tool, document or imported project can change how a server is reached, and
+no way is tried in place of another. The login is the one saved for Windows servers, a kind of its
 own: it is never offered to a network device, a network device's login is
 never offered to a server, it is sent once, and one a server refused is not
 sent again while the application is open. The log of the login's use and a
-plan's record say that it went over SSH, and the approval card of every plan
+plan's record say which way it went, and the approval card of every plan
 step for a server says so before it is approved. For a read or a plan's step
 no terminal is opened: PowerShell is started by one fixed command line
 (`powershell.exe -NoProfile -NonInteractive -Command -`), and a command is
@@ -204,6 +206,19 @@ on the server runs under the server's own execution policy, which Corelens
 does not override. Switching the server's SSH service on and off is the
 server administrator's work, described in the user guide; Corelens runs none
 of it, and a plan is refused a line that touches that service.
+
+**Windows servers over WinRM.** Over HTTPS (port 5986) the certificate is
+checked before the login is sent: accepted where this computer trusts its
+authority and it is in date for the address used, and otherwise only where
+the person approved that very certificate in the window by its SHA-256
+fingerprint. An approved certificate is accepted whatever its name and dates
+say; one the system reports as revoked is not. A server that shows another
+certificate than the approved one, and not one this computer trusts, is sent
+nothing. No assistant can approve a certificate. The login is NTLM, bound to
+the certificate the server showed, and is sent once. Over unencrypted HTTP
+(port 5985), which asks before it is kept, messages are sealed by the login
+but nothing says who answers: only the login saved on the device itself is
+sent there, and every read says how it was made.
 
 **Local only** keeps every question on this computer. It holds for a project
 when this computer's switch or the switch of the project's workspace is on.
