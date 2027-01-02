@@ -828,7 +828,7 @@ fn meraki_find_client() -> Value {
         json!({
             "mac": { "type": "string", "description": "The client's MAC address." },
             "ip": { "type": "string", "description": "The client's IP address." },
-            "name": { "type": "string", "description": "The client's name or hostname as the Dashboard describes it." },
+            "name": { "type": "string", "description": "The client's whole name as the Dashboard describes it; a part of a name finds nothing." },
             "days": { "type": "integer", "minimum": 1, "maximum": 31, "description": "Seen in the last this many days; 7 when not given." }
         }),
         &[],
@@ -1314,7 +1314,7 @@ pub const TOOLS: &[Tool] = &[
     Tool {
         name: "meraki_find_client",
         title: "Find a Meraki client",
-        description: "Looks a client up in a Meraki network by MAC, IP or name: its id (for meraki_client_health), VLAN, SSID or switch port, the AP or switch it was last on, status and last seen. Takes a network or a device of the project. Reads the Meraki Dashboard (GET only), within the organisations chosen for the project. Client names, MACs and user names are masked unless the chat runs on a local model.",
+        description: "Looks a client up in a Meraki network by MAC, IP or name: its id (for meraki_client_health), VLAN, SSID or switch port, the AP or switch it was last on, status and last seen. Takes a network or a device of the project. Reads the Meraki Dashboard (GET only), within the organisations chosen for the project. Client names, MACs and user names are masked.",
         open_world: true,
         changes: false,
         long_running: false,
@@ -1324,7 +1324,7 @@ pub const TOOLS: &[Tool] = &[
     Tool {
         name: "meraki_client_health",
         title: "A Meraki client's health",
-        description: "One client in full: details, where its wireless connections failed (assoc, auth, DHCP, DNS), latency per traffic class and its recent connectivity events. Takes a network or a device of the project. Reads the Meraki Dashboard (GET only), within the organisations chosen for the project. Client names, MACs and user names are masked unless the chat runs on a local model.",
+        description: "One client in full: details, where its wireless connections failed (assoc, auth, DHCP, DNS), latency per traffic class and its recent connectivity events. Takes a network or a device of the project. Reads the Meraki Dashboard (GET only), within the organisations chosen for the project. Client names, MACs and user names are masked.",
         open_world: true,
         changes: false,
         long_running: false,
@@ -1334,7 +1334,7 @@ pub const TOOLS: &[Tool] = &[
     Tool {
         name: "meraki_wireless_failures",
         title: "Meraki wireless failures",
-        description: "A network's failed wireless connections counted by step (assoc, auth, dhcp, dns), SSID, AP and VLAN, narrowed by SSID, AP or client, with examples. Takes a network or a device of the project. Reads the Meraki Dashboard (GET only), within the organisations chosen for the project. Client names, MACs and user names are masked unless the chat runs on a local model.",
+        description: "A network's failed wireless connections counted by step (assoc, auth, dhcp, dns), SSID, AP and VLAN, narrowed by SSID, AP or client, with examples. Takes a network or a device of the project. Reads the Meraki Dashboard (GET only), within the organisations chosen for the project. Client names, MACs and user names are masked.",
         open_world: true,
         changes: false,
         long_running: false,
@@ -1344,7 +1344,7 @@ pub const TOOLS: &[Tool] = &[
     Tool {
         name: "meraki_events",
         title: "Meraki event log",
-        description: "A network's event log narrowed by product, event types, client or device, or to 802.1X, RADIUS or DHCP events. Takes a network or a device of the project. Reads the Meraki Dashboard (GET only), within the organisations chosen for the project. Client names, MACs and user names are masked unless the chat runs on a local model.",
+        description: "A network's event log narrowed by product, event types, client or device, or to 802.1X, RADIUS or DHCP events. Takes a network or a device of the project. Reads the Meraki Dashboard (GET only), within the organisations chosen for the project. Client names, MACs and user names are masked.",
         open_world: true,
         changes: false,
         long_running: false,
@@ -1354,7 +1354,7 @@ pub const TOOLS: &[Tool] = &[
     Tool {
         name: "meraki_dhcp_settings",
         title: "Meraki DHCP settings",
-        description: "The appliance's VLANs with DHCP handling, lease time, relay servers, reserved ranges and pool use from the clients seen. Takes a network or a device of the project. Reads the Meraki Dashboard (GET only), within the organisations chosen for the project. Client names, MACs and user names are masked unless the chat runs on a local model.",
+        description: "The appliance's VLANs with DHCP handling, lease time, relay servers, reserved ranges and pool use from the clients seen. Takes a network or a device of the project. Reads the Meraki Dashboard (GET only), within the organisations chosen for the project. Client names, MACs and user names are masked.",
         open_world: true,
         changes: false,
         long_running: false,
@@ -1364,7 +1364,7 @@ pub const TOOLS: &[Tool] = &[
     Tool {
         name: "meraki_ssid_auth",
         title: "Meraki SSID authentication",
-        description: "Each SSID's authentication mode, encryption, RADIUS servers (host and port; secrets and pre-shared keys are never read), failover, VLAN, band selection and fast roaming, with per-AP channel utilisation and signal. Takes a network or a device of the project. Reads the Meraki Dashboard (GET only), within the organisations chosen for the project. Client names, MACs and user names are masked unless the chat runs on a local model.",
+        description: "Each SSID's authentication mode, encryption, RADIUS servers (host and port; secrets and pre-shared keys are never read), failover, VLAN, band selection and fast roaming, with per-AP channel utilisation and signal. Takes a network or a device of the project. Reads the Meraki Dashboard (GET only), within the organisations chosen for the project. Client names, MACs and user names are masked.",
         open_world: true,
         changes: false,
         long_running: false,
@@ -1374,7 +1374,7 @@ pub const TOOLS: &[Tool] = &[
     Tool {
         name: "meraki_switch_port",
         title: "A Meraki switch port",
-        description: "One switch port: status, errors and warnings, CRC count, speed, duplex, PoE, VLANs and the clients on it. Takes a network or a device of the project. Reads the Meraki Dashboard (GET only), within the organisations chosen for the project. Client names, MACs and user names are masked unless the chat runs on a local model.",
+        description: "One switch port: status, errors and warnings, CRC count, speed, duplex, PoE, VLANs and the clients on it. Takes a network or a device of the project. Reads the Meraki Dashboard (GET only), within the organisations chosen for the project. Client names, MACs and user names are masked.",
         open_world: true,
         changes: false,
         long_running: false,
@@ -1384,7 +1384,7 @@ pub const TOOLS: &[Tool] = &[
     Tool {
         name: "meraki_uplinks",
         title: "Meraki uplinks and VPN",
-        description: "A network's appliance uplinks: state, loss and latency over the last minutes, and every VPN peer's reachability. Takes a network or a device of the project. Reads the Meraki Dashboard (GET only), within the organisations chosen for the project. Client names, MACs and user names are masked unless the chat runs on a local model.",
+        description: "A network's appliance uplinks: state, loss and latency over the last minutes, and every VPN peer's reachability. Takes a network or a device of the project. Reads the Meraki Dashboard (GET only), within the organisations chosen for the project. Client names, MACs and user names are masked.",
         open_world: true,
         changes: false,
         long_running: false,

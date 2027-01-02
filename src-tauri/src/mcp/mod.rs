@@ -106,6 +106,47 @@ pub(crate) fn vault_secrets(state: &AppState) -> redact::Secrets {
     redact::Secrets::new(values)
 }
 
+/// The tools that hand on what a device or a document said, in its own
+/// words. A saved password can stand there without a keyword beside it, and
+/// then only its value tells it apart.
+const READS_KEPT_TEXT: &[&str] = &[
+    "get_config",
+    "search",
+    "history",
+    "get_evidence",
+    "get_diagnosis",
+    "search_library",
+    "read_document",
+    "get_runbook",
+    "run_show_command",
+    "run_windows_read",
+    "run_diagnostic",
+];
+
+/// Why `tool` hands nothing on while the vault is locked: the saved
+/// passwords cannot be known, so they could not be taken out of the text.
+/// `None` where no vault was made, which has none to look for.
+fn unmaskable(state: &AppState, tool: &str) -> Option<String> {
+    if !READS_KEPT_TEXT.contains(&tool)
+        || state.vault_key.lock().map(|k| k.is_some()).unwrap_or(false)
+    {
+        return None;
+    }
+    let made = state
+        .db
+        .lock()
+        .ok()
+        .and_then(|conn| db::vault_header(&conn).ok())
+        .is_none_or(|header| header.is_some());
+    made.then(|| {
+        vault_closed(
+            state,
+            "this text is not read: a saved password in it could not be masked",
+            ", then ask again.",
+        )
+    })
+}
+
 /// The secrets a tool's result is cleaned of on its way to `source`.
 /// Tagged, so the model can tell one removed value from another. An
 /// assistant connected over the bridge runs wherever its client sends
@@ -1336,10 +1377,13 @@ pub(crate) async fn execute_in(
     // it proposes, the one it closes, or the one it was admitted under.
     let mut investigation = None;
     let too_long = too_long(&arguments);
+    let locked = unmaskable(state, tool);
     let raw = match &project_id {
         _ if too_long.is_some() => Raw { result: Err(too_long.clone().unwrap_or_default()), device: String::new(), address: String::new(), command: String::new() },
         _ if read_only.is_some() => Raw { result: Err(read_only.clone().unwrap_or_default()), device: device_arg.clone(), address: String::new(), command: String::new() },
         None => Raw { result: Err("No project is open in Corelens. The engineer opens the customer's project in the Corelens window; then ask again.".into()), device: device_arg, address: String::new(), command: String::new() },
+        // Said before an investigation is asked for: nothing is read either way.
+        Some(_) if locked.is_some() => Raw { result: Err(locked.clone().unwrap_or_default()), device: device_arg, address: String::new(), command: String::new() },
         Some(p) if tool == "propose_investigation" => {
             let (raw, id) = investigations::propose(host, p, &arguments, recorded).await;
             proposed = id;
@@ -1484,6 +1528,14 @@ pub(crate) async fn execute_in(
     // it, so personal identifiers are held back from it when the setting
     // says so; the chat holds them back on its way to the provider.
     let secrets = result_secrets(state, &host.source);
+    // Locked while the call ran: what it read can no longer be cleaned.
+    let raw = match unmaskable(state, tool) {
+        Some(why) if raw.result.is_ok() => Raw {
+            result: Err(why),
+            ..raw
+        },
+        _ => raw,
+    };
     let (outcome, kind) = match raw.result {
         // A dropped answer is a refusal, not a failure of the tool.
         Err(text) if dropped => (Outcome::error(text), "refused"),

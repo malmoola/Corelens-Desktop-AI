@@ -1171,6 +1171,43 @@ async fn macs_for(
     ))
 }
 
+/// A user name as the model is given it: a tag, the same for the same
+/// name, since user names are never given to the AI. A device that signed
+/// in by its MAC address has that address for a name, and it stays.
+fn user_shown(user: &str) -> String {
+    if corelens_ise::mac_colons(user).is_some() {
+        user.to_string()
+    } else {
+        crate::mcp::meraki_tools::Mask.user(user)
+    }
+}
+
+/// One refused authentication, in a line.
+fn failure_line(r: &corelens_ise::AuthRecord) -> String {
+    format!(
+        "  {} | user={} | reason={} | authentication rule={} | authorization rule={} | profile={} | method={} {} | network device={} ({}) | what to change: {}",
+        r.at, user_shown(&r.user), r.failure_reason, r.authentication_rule, r.authorization_rule, r.profile, r.method, r.protocol, r.network_device, r.nas_ip, r.hint
+    )
+}
+
+/// One session, in a line.
+fn session_line(s: &corelens_ise::Session) -> String {
+    [
+        ("user", user_shown(&s.user).as_str()),
+        ("mac", s.mac.as_str()),
+        ("ip", s.ip.as_str()),
+        ("network device", s.nas_ip.as_str()),
+        ("server", s.server.as_str()),
+        ("profile", s.profile.as_str()),
+        ("posture", s.posture.as_str()),
+    ]
+    .iter()
+    .filter(|(_, v)| !v.is_empty())
+    .map(|(k, v)| format!("{k}={v}"))
+    .collect::<Vec<_>>()
+    .join(" | ")
+}
+
 async fn ise_failures(
     mnt: &corelens_ise::Ise,
     ers: &corelens_ise::Ise,
@@ -1213,10 +1250,7 @@ async fn ise_failures(
             failed.len()
         ));
         for r in failed.iter().take(10) {
-            out.push(format!(
-                "  {} | user={} | reason={} | authentication rule={} | authorization rule={} | profile={} | method={} {} | network device={} ({}) | what to change: {}",
-                r.at, r.user, r.failure_reason, r.authentication_rule, r.authorization_rule, r.profile, r.method, r.protocol, r.network_device, r.nas_ip, r.hint
-            ));
+            out.push(failure_line(r));
         }
         if let Some(ok) = records.iter().find(|r| r.passed) {
             out.push(format!(
@@ -1240,48 +1274,19 @@ async fn ise_failures(
 
 async fn ise_sessions(mnt: &corelens_ise::Ise, c: &Opened, a: &IseArgs) -> Result<String, String> {
     let e = |x| ise_error(&c.label, x);
-    let (sessions, by_identity) = if let Some(m) = a.mac.as_deref().filter(|m| !m.trim().is_empty())
-    {
-        (mnt.sessions_by_mac(m).await.map_err(e)?, true)
+    let sessions = if let Some(m) = a.mac.as_deref().filter(|m| !m.trim().is_empty()) {
+        mnt.sessions_by_mac(m).await.map_err(e)?
     } else if let Some(u) = a.user.as_deref().filter(|u| !u.trim().is_empty()) {
-        (mnt.sessions_by_user(u).await.map_err(e)?, true)
+        mnt.sessions_by_user(u).await.map_err(e)?
     } else {
-        (mnt.active_sessions().await.map_err(e)?, false)
+        mnt.active_sessions().await.map_err(e)?
     };
-    let total = sessions.len();
-    let shown: Vec<String> = sessions
-        .iter()
-        .take(300)
-        .map(|s| {
-            // The whole list goes without user names, as the
-            // connected-devices workbook does; a session asked for by
-            // its MAC or user shows its own.
-            let user = if by_identity { s.user.as_str() } else { "" };
-            [
-                ("user", user),
-                ("mac", s.mac.as_str()),
-                ("ip", s.ip.as_str()),
-                ("network device", s.nas_ip.as_str()),
-                ("server", s.server.as_str()),
-                ("profile", s.profile.as_str()),
-                ("posture", s.posture.as_str()),
-            ]
-            .iter()
-            .filter(|(_, v)| !v.is_empty())
-            .map(|(k, v)| format!("{k}={v}"))
-            .collect::<Vec<_>>()
-            .join(" | ")
-        })
-        .collect();
+    let shown: Vec<String> = sessions.iter().take(300).map(session_line).collect();
     Ok(format!(
-        "ISE {} ({}), read live: {total} sessions{}.\n{}",
+        "ISE {} ({}), read live: {} sessions, user names masked.\n{}",
         c.label,
         c.host,
-        if by_identity {
-            ""
-        } else {
-            ", user names left out"
-        },
+        sessions.len(),
         shown.join("\n")
     ))
 }
@@ -2995,6 +3000,33 @@ pub(crate) mod tests {
             run(sign_in_fmc(&state, "p1", None)).is_ok(),
             "reads go on with the new one"
         );
+    }
+
+    /// What the assistant's ISE tools answer names no person, also when one
+    /// endpoint is asked about; a MAC address given as the name stays.
+    #[test]
+    fn the_ise_tools_give_the_model_no_user_name() {
+        let session = corelens_ise::Session {
+            user: "fixture.person".into(),
+            mac: "00:00:5E:00:53:01".into(),
+            ..Default::default()
+        };
+        let refused = corelens_ise::AuthRecord {
+            user: "EXAMPLE\\fixture.person".into(),
+            failure_reason: "fixture reason".into(),
+            ..Default::default()
+        };
+        for line in [session_line(&session), failure_line(&refused)] {
+            assert!(!line.contains("fixture.person"), "{line}");
+            assert!(line.contains("user=user-"), "{line}");
+        }
+        assert_eq!(session_line(&session), session_line(&session));
+        assert!(session_line(&session).contains("00:00:5E:00:53:01"));
+        let by_mac = corelens_ise::Session {
+            user: "00-00-5E-00-53-01".into(),
+            ..Default::default()
+        };
+        assert!(session_line(&by_mac).contains("user=00-00-5E-00-53-01"));
     }
 
     /// ISE: one read of the node's Version, and a refused login sent once.

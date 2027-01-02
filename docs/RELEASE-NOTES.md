@@ -21,6 +21,11 @@ Newest first.
   computer.
 - More values are masked in what an assistant reads, in the activity record
   and in exports, and more proposed changes are rated by what they reach.
+- **With the vault locked, an assistant is not given stored configurations,
+  command output or documents**: a saved password in them could not be masked.
+- **User names from ISE, and Meraki client names, are always masked for the
+  AI**, a local model included. It finds a Meraki client by its whole name,
+  MAC or IP address, no longer by a part of the name.
 - **A project's ledger export** leaves out the content of the application's
   records about other workspaces. Their hashes stay, so the file verifies.
 
