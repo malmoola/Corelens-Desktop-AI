@@ -1926,27 +1926,58 @@ pub fn ssh_login_chain_for(
     )
 }
 
-/// Every SSH login the project keeps, for one device a person opens a
+/// The SSH logins the project keeps, for one device a person opens a
 /// session on that has no login of its own: the one it accepted last time,
-/// then `first` (the project's default, where there is one), then the rest,
-/// those kept to chosen devices among them. `None` where the project keeps
-/// no SSH login.
+/// then `first` (the project's default, where there is one), then the rest.
+/// Those kept to chosen devices are among them only with `marked_too`, the
+/// person having said yes to them for this device. `None` where no login is
+/// left to offer.
 pub fn ssh_login_chain_any(
     state: &AppState,
     project: Option<&str>,
     first: Option<&str>,
+    marked_too: bool,
     at: (&str, u16),
 ) -> CmdResult<Option<LoginChain>> {
     let first = match first {
         Some(id) => Some(id.to_string()),
-        None => login_order_for_run(state, &[], None, true)
+        None => login_order_for_run(state, &[], None, marked_too)
             .into_iter()
-            .next(),
+            .next()
+            .or_else(|| {
+                let open = crate::commands::open_project(state);
+                login_accepted_at(state, project.or(open.as_deref())?, at)
+            }),
     };
     let Some(first) = first else {
         return Ok(None);
     };
-    chain_at(state, project, login_chain(state, &first, true)?, 0, at).map(Some)
+    chain_at(
+        state,
+        project,
+        login_chain(state, &first, marked_too)?,
+        0,
+        at,
+    )
+    .map(Some)
+}
+
+/// The names of the SSH logins kept to chosen devices that `offered` leaves
+/// out, for the person to be asked about.
+pub fn marked_left_out(state: &AppState, offered: &[(String, Credentials)]) -> Vec<String> {
+    let marked: Vec<String> = login_order_for_run(state, &[], None, true)
+        .into_iter()
+        .filter(|id| !tried_in_turn(state, id) && !offered.iter().any(|(o, _)| o == id))
+        .collect();
+    let (Some(project), Ok(conn)) = (crate::commands::open_project(state), state.db.lock()) else {
+        return Vec::new();
+    };
+    db::list_credentials(&conn, &project)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|(id, ..)| marked.contains(id))
+        .map(|(_, label, ..)| label.chars().filter(|c| !c.is_control()).collect())
+        .collect()
 }
 
 /// `logins` as the host at `at` is offered them: the one it accepted last
@@ -2556,20 +2587,31 @@ mod kept_login_tests {
                 .collect::<Vec<_>>()
         };
         assert_eq!(at(22), ["cred-1"]);
-        // Opened on a device with no login of its own, each is tried, with
-        // the project's default first or with none.
-        let any = |first| {
-            super::ssh_login_chain_any(&state, None, first, ("192.0.2.1", 22))
+        // Opened on a device with no login of its own, the marked one goes
+        // only as the project's default or once the person said yes to it.
+        let any = |first, marked_too| {
+            super::ssh_login_chain_any(&state, None, first, marked_too, ("192.0.2.1", 22))
                 .unwrap()
                 .unwrap()
                 .logins
-                .into_iter()
-                .map(|(id, _)| id)
-                .collect::<Vec<_>>()
         };
-        assert_eq!(any(Some("cred-1")), ["cred-1", "cred-2"]);
-        assert_eq!(any(Some("cred-2")), ["cred-2", "cred-1"]);
-        assert_eq!(any(None).len(), 2);
+        let ids = |first, marked_too| {
+            let logins = any(first, marked_too).into_iter();
+            logins.map(|(id, _)| id).collect::<Vec<_>>()
+        };
+        assert_eq!(ids(Some("cred-1"), false), ["cred-1"]);
+        assert_eq!(ids(Some("cred-2"), false), ["cred-2", "cred-1"]);
+        assert_eq!(ids(None, false), ["cred-1"]);
+        assert_eq!(ids(Some("cred-1"), true), ["cred-1", "cred-2"]);
+        assert_eq!(ids(None, true).len(), 2);
+        assert_eq!(super::marked_left_out(&state, &any(None, false)).len(), 1);
+        assert!(super::marked_left_out(&state, &any(None, true)).is_empty());
+        // With nothing else to offer, nothing is offered: it is asked about.
+        mark("cred-1", true).unwrap();
+        let none = super::ssh_login_chain_any(&state, None, None, false, ("192.0.2.1", 22));
+        assert!(none.unwrap().is_none());
+        assert_eq!(super::marked_left_out(&state, &[]).len(), 2);
+        mark("cred-1", false).unwrap();
         crate::db::remember_accepted_login(
             &state.db.lock().unwrap(),
             "p1",
@@ -2579,6 +2621,7 @@ mod kept_login_tests {
         )
         .unwrap();
         assert_eq!(at(22), ["cred-2", "cred-1"]);
+        assert_eq!(ids(None, false), ["cred-2", "cred-1"], "it took it before");
         assert_eq!(at(2222), ["cred-1"], "another device of that address");
 
         mark("cred-2", false).unwrap();

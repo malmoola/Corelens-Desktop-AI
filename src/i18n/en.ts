@@ -65,6 +65,9 @@ export const en = {
   'ssh.connect.scheme': 'Type the address alone, without ssh:// or another scheme in front of it.',
   'ssh.connect.invalid': 'That is not an IPv4 or IPv6 address or a host name.',
   'ssh.connect.badPort': 'A port is a number from 1 to 65535, or blank for the protocol’s own.',
+  'ssh.markedAsk': '{name} ({address}) has no login of its own, and no other saved login opened it. Try the ones marked Only where chosen on it too?\n\n{logins}\n\nTheir passwords are sent to this device. Say yes only if you are sure it is yours.',
+  'ssh.markedYes': 'Try them on this device',
+  'ssh.markedNo': 'Do not send them',
   'ssh.connect.needLogin': 'Type a user name and password, or choose a saved login, to connect over SSH.',
   'ssh.closeOne': 'Close the session to {name}',
   'menu.connect': 'Connect',
@@ -2482,7 +2485,7 @@ export const en = {
   'vaultSettings.thisProject': 'This project',
   'vaultSettings.onlyWhereChosen': 'Only where chosen',
   'vaultSettings.onlyWhereChosenFor': 'Use {name} only where it is chosen',
-  'vaultSettings.onlyWhereChosenHint': 'Ticked, this login goes only to devices it is chosen for: in the device, in a saved-login rule, or as the login a job starts with. It is not tried in turn on other devices, by a discovery or by Ask AI.',
+  'vaultSettings.onlyWhereChosenHint': 'Ticked, this login goes only to devices it is chosen for: in the device, in a saved-login rule, or as the login a job starts with. It is not tried in turn on other devices, by a discovery or by Ask AI. Opening SSH on a device with no login of its own asks you before it is sent.',
   'earlierLogins.notice': {
     one: 'A new SSH login now goes only to devices it is chosen for. {count} login you saved earlier is still tried on any device that refuses its own.',
     other: 'A new SSH login now goes only to devices it is chosen for. {count} logins you saved earlier are still tried in turn on any device that refuses its own.',

@@ -127,6 +127,7 @@ await page.addInitScript(({ p }) => {
       if (cmd === "list_credentials") return Promise.resolve(window.__noLogins ? [] : [{ id: "cred-1", label: "Lab", kind: "ssh", username: "ops", detail: "", hasSecondSecret: false }]);
       if (cmd === "ssh_open") {
         window.__opened.push(args);
+        if (window.__marked && !args.markedToo) return Promise.reject(`marked-logins-left\n${window.__marked}\nThe device refused the login. Not tried: ${window.__marked}.`);
         if (args.address === "192.0.2.99") return Promise.reject("192.0.2.99 did not answer within 8s");
         // A device that turns the connection away, after the stage that said
         // it was being connected to.
@@ -265,6 +266,32 @@ check("a device with no login of its own is tried with the saved ones, none of t
 await page.locator(".cv-ssh-tab", { hasText: "NO-LOGIN" }).locator(".cv-ssh-close").click();
 await settle(page);
 await st(() => window.__resetSessions());
+
+// Logins marked Only where chosen are sent there only on a yes that named
+// them and the device.
+await st(() => { window.__marked = "Core firewalls, Lab spare"; });
+for (const yes of [false, true]) {
+  await rightClick("NO-LOGIN");
+  await (await menuItem("SSH to this device")).click();
+  await settle(page);
+  const question = page.locator('[data-region="ask"]');
+  const asked = await question.innerText().catch(() => "");
+  check("the marked logins are asked about by name, with the device and its address",
+    /NO-LOGIN \(192\.0\.2\.12\)/.test(asked) && /Core firewalls, Lab spare/.test(asked), asked);
+  check("before any of them is sent", (await st(() => window.__opened)).every((o) => !o.markedToo));
+  await question.locator(`[data-action="ask-${yes ? "yes" : "no"}"]`).click();
+  await settle(page);
+  const sent = await st(() => window.__opened);
+  check(yes ? "a yes sends them to that device" : "a no sends none of them, and says which were left out",
+    yes ? sent.length === 2 && sent[1].markedToo === true && sent[1].address === "192.0.2.12" : sent.length === 1 && /Not tried: Core firewalls/.test(await message()),
+    JSON.stringify(sent) + (await message()));
+  if (yes) {
+    await page.locator(".cv-ssh-tab", { hasText: "NO-LOGIN" }).locator(".cv-ssh-close").click();
+    await settle(page);
+  }
+  await st(() => window.__resetSessions());
+}
+await st(() => { window.__marked = undefined; });
 
 // ------------------------------------------------ inheriting one
 

@@ -3,7 +3,8 @@
  * from the inspector's action row. One place, so both ask the same
  * questions in the same order and report the same refusals.
  */
-import { ipc } from '../lib/ipc';
+import { confirmInApp } from '../lib/ask';
+import { ipc, MarkedLoginsLeft } from '../lib/ipc';
 import { fillDeviceInfo } from '../lib/deviceInfo';
 import { choosePort, shortPort } from '../lib/consolePort';
 import { drawnAt, loginPort, ownPort, USUAL_PORT } from '../lib/devicePort';
@@ -73,8 +74,10 @@ const keepsSshLogin = () => ipc.listCredentials().then((all) => all.some((c) => 
 /**
  * Opens a shell on a device and puts its tab in front.
  *
- * A device with no login of its own is offered every SSH login the project
- * keeps, in turn, from the project's default.
+ * A device with no login of its own is offered the SSH logins the project
+ * keeps, in turn, from the project's default. Those marked Only where chosen
+ * are not among them: where the rest are refused, the person is asked about
+ * them by name, for this device, unless `ask` is false.
  *
  * The two ways this fails before anything is sent — no address, no credential
  * of its own — are decided by `planSsh` and reported as themselves. A timeout
@@ -85,7 +88,7 @@ const keepsSshLogin = () => ipc.listCredentials().then((all) => all.some((c) => 
  *
  * Answers whether a tab was opened, for whoever opens several.
  */
-export async function openSsh(nodeId: string, data: DeviceNodeData, via?: { address: string; label: string; port?: number }): Promise<boolean> {
+export async function openSsh(nodeId: string, data: DeviceNodeData, via?: { address: string; label: string; port?: number }, ask = true): Promise<boolean> {
   const store = useStore.getState();
   // The project's login is what a device with none of its own uses.
   let plan: SshPlan | AnySaved = planSsh(data, store.doc.credentialDefaults?.ssh);
@@ -118,7 +121,15 @@ export async function openSsh(nodeId: string, data: DeviceNodeData, via?: { addr
     // one as soon as it has been laid out.
     const { keepaliveSeconds, keepAwake, logByDefault } = store.settings.terminal;
     const project = store.meta?.id;
-    const id = await ipc.sshOpen(plan.address, plan.credentialId, { cols: 120, rows: 30 }, plan.port, keepaliveSeconds, via?.address, keepAwake, nodeId, undefined, via?.port, anySaved);
+    const { address, credentialId, port, label } = plan;
+    const open = (markedToo?: boolean) => ipc.sshOpen(address, credentialId, { cols: 120, rows: 30 }, port, keepaliveSeconds, via?.address, keepAwake, nodeId, undefined, via?.port, anySaved, markedToo);
+    const id = await open().catch(async (e: unknown) => {
+      if (!ask || !(e instanceof MarkedLoginsLeft)) throw e;
+      const yes = await confirmInApp(t('ssh.markedAsk', { name: label, address, logins: e.names }), { yes: t('ssh.markedYes'), no: t('ssh.markedNo') });
+      // Another project by now: its logins are not this device's.
+      if (!yes || useStore.getState().meta?.id !== project) throw e;
+      return open(true);
+    });
     // The login can take as long as a push takes to be approved. A project
     // closed meanwhile has no tab for it to open in: the session is closed,
     // where it used to stay logged in under whatever was opened next.
@@ -168,7 +179,7 @@ export async function openSshMany(devices: readonly PickedDevice[]) {
     store.setStatusMessage(t('ssh.theseNone'));
     return;
   }
-  const opened = await Promise.all(batch.open.map((d) => openSsh(d.id, d.data)));
+  const opened = await Promise.all(batch.open.map((d) => openSsh(d.id, d.data, undefined, false)));
   // Closed meanwhile: the line would be about another project's devices.
   if (useStore.getState().meta?.id !== project) return;
   const failed = batch.open.filter((_, i) => !opened[i]).map((d) => sshLabel(d.data));

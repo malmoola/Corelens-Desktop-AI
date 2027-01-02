@@ -438,13 +438,25 @@ fn offered(
     }))
 }
 
+/// What an answer of [`ssh_open`] begins with where logins kept to chosen
+/// devices were left out: a line of their names follows, then what is said.
+/// The window asks about them by name and, on a yes, asks again with
+/// `marked_too`.
+pub const MARKED_LEFT: &str = "marked-logins-left";
+
+fn marked_left(names: &[String], said: &str) -> String {
+    let names = names.join(", ");
+    format!("{MARKED_LEFT}\n{names}\n{said} Not tried, because they are marked Only where chosen: {names}. Choose one on the device to use it there.")
+}
+
 /// Opens a shell on a device and returns the id of the session.
 ///
 /// With a saved login, the credential comes out of the vault by id,
 /// exactly as a crawl's does, its use is recorded the same way, and the
 /// project's other SSH logins follow it for a device that refuses it: with
-/// `any_saved`, for a device with no login of its own, every one of them,
-/// those kept to chosen devices too. With
+/// `any_saved`, for a device with no login of its own, the ones not kept to
+/// chosen devices, and with `marked_too` those as well, once the person said
+/// yes to them for this device (see [`MARKED_LEFT`]). With
 /// a login typed in the Connect form, that login alone is offered, once:
 /// nothing follows it, nothing of it is recorded or remembered, and it is
 /// dropped, and overwritten, as soon as the device has answered.
@@ -468,6 +480,7 @@ pub async fn ssh_open(
     keep_awake: Option<bool>,
     device_id: Option<String>,
     any_saved: Option<bool>,
+    marked_too: Option<bool>,
 ) -> CmdResult<String> {
     // A login saved for Windows servers goes to a server of the project
     // and to nothing else: alone, once, the way `server_open` sends it,
@@ -550,12 +563,31 @@ pub async fn ssh_open(
     // A device with no login of its own is offered every one the project
     // keeps. Not through a neighbour, which would be handed them all in the
     // device's place.
-    let (offer, logins) = if any_saved == Some(true) && login.is_none() && via.is_none() {
+    let in_turn = any_saved == Some(true) && login.is_none() && via.is_none();
+    let marked_too = marked_too == Some(true);
+    let (offer, logins) = if in_turn {
         let first = credential_id.as_deref().filter(|id| !id.trim().is_empty());
-        kept(
-            crate::vault_commands::ssh_login_chain_any(&state, project.as_deref(), first, at)?
-                .ok_or("No SSH login is saved for this project. Type a user name and a password to connect.")?,
-        )
+        let chain = crate::vault_commands::ssh_login_chain_any(
+            &state,
+            project.as_deref(),
+            first,
+            marked_too,
+            at,
+        )?;
+        match chain {
+            Some(chain) => kept(chain),
+            None => {
+                let marked = crate::vault_commands::marked_left_out(&state, &[]);
+                return Err(if marked.is_empty() {
+                    "No SSH login is saved for this project. Type a user name and a password to connect.".into()
+                } else {
+                    marked_left(
+                        &marked,
+                        "No saved login is tried on this device by itself, so nothing was sent.",
+                    )
+                });
+            }
+        }
     } else {
         match offered(credential_id, login, false, via.is_some())? {
             Offered::Saved(id) => kept(crate::vault_commands::ssh_login_chain_for(
@@ -666,6 +698,15 @@ pub async fn ssh_open(
             crate::vault_commands::note_use(&state, project.as_deref(), id, &what, &place);
         }
     }
+    // Asked about only once the rest were refused.
+    let marked = match (&offer, &opened) {
+        (Some(offer), Err(SshError::AuthFailed { .. }))
+            if in_turn && !marked_too && !first_contact =>
+        {
+            crate::vault_commands::marked_left_out(&state, &offer.logins)
+        }
+        _ => Vec::new(),
+    };
     drop(offer);
     let (shell, _) = opened.map_err(|e| {
         let refused = matches!(e, SshError::AuthFailed { .. });
@@ -676,6 +717,8 @@ pub async fn ssh_open(
         let said = describe_open(Over::Ssh, &address, via.as_deref(), dialled, e);
         if refused && first_contact {
             format!("{said} Corelens had not connected to it before, so it offered only this login. If this is the right device, connect again and the project's other saved logins are tried too.")
+        } else if !marked.is_empty() {
+            marked_left(&marked, &said)
         } else {
             said
         }

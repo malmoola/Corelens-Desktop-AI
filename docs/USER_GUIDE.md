@@ -1686,7 +1686,8 @@ every other SSH login saved in this project, in turn, before it is given up
 on. An SSH tab to a device Corelens has never connected to offers the chosen
 login alone the first time; connect again to have the others tried. Only a refused login moves on to the next: a device that does not answer,
 or whose host key has changed, is reported at once rather than tried once per
-login. A typed login is enough to start a discovery with: while the vault is
+login. Logins marked **Only where chosen** are left out, as the next
+paragraph says. A typed login is enough to start a discovery with: while the vault is
 locked, the run goes without the logins this project keeps, and the line
 beside **Discover** says how many are left out, before the run and after it.
 Only a saved login you chose for the run waits for the vault. A refused
@@ -1710,9 +1711,12 @@ were used**.
 goes only to devices it is chosen for: in the device, in a saved-login rule,
 or as the login a job starts with. A device that accepted it once keeps
 getting it. It is never tried in turn on another device by a discovery or any
-other job, and Ask AI asks you before it starts a discovery with it. Untick
+other job, and Ask AI asks you before it starts a discovery with it. When you
+open an SSH session on a device with no login of its own and the other saved
+logins do not open it, Corelens names the marked ones and asks whether to try
+them on that device. They are sent only if you say yes. Untick
 **Only where chosen** beside the login in the project's credentials to have it
-tried in turn, as every login was before 2.36.2. Logins saved before that stay
+tried in turn, as every login was before 2.36.3. Logins saved before that stay
 as they were: a notice after the update says how many there are, with a button
 to keep them all to chosen devices.
 

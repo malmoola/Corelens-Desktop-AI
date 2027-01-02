@@ -3363,6 +3363,21 @@ export type ManagerConnectionTest = {
   pinned: boolean;
 };
 
+/** An SSH session that did not open, where logins marked Only where chosen
+ *  were left out: `names` are theirs, for the person to be asked about. */
+export class MarkedLoginsLeft extends Error {
+  constructor(readonly names: string, said: string) {
+    super(said);
+    this.name = 'MarkedLoginsLeft';
+  }
+}
+
+/** `ssh_open`'s answer read as that, or null where it is another. */
+export function markedLoginsLeft(e: unknown): MarkedLoginsLeft | null {
+  const [head, names, ...said] = (e instanceof Error ? e.message : String(e)).split('\n');
+  return head === 'marked-logins-left' && names ? new MarkedLoginsLeft(names, said.join('\n')) : null;
+}
+
 /** A device API's certificate that waits for the person's approval. */
 /** One firewall to ask whether it runs the newest release. */
 export type ReleaseAsk = { target: string; vendor: 'fortios' | 'panos' };
@@ -5352,6 +5367,9 @@ export const ipc = {
     /** The device has no login of its own: every SSH login the project
      *  keeps is tried in turn, `credentialId` first where one is named. */
     anySaved?: boolean,
+    /** With `anySaved`: the logins marked Only where chosen too, the
+     *  person having said yes to them for this device. */
+    markedToo?: boolean,
   ) {
     if (!isDesktop) throw new BackendUnavailable('An SSH session');
     return invoke<string>('ssh_open', {
@@ -5363,8 +5381,8 @@ export const ipc = {
       // Left out, not null, when the session is direct.
       ...(via ? { via, ...(viaPort ? { viaPort } : {}) } : {}),
       ...(deviceId ? { deviceId } : {}),
-      ...(anySaved && !login ? { anySaved } : {}),
-    });
+      ...(anySaved && !login ? { anySaved, ...(markedToo ? { markedToo } : {}) } : {}),
+    }).catch((e: unknown) => { throw markedLoginsLeft(e) ?? e; });
   },
   /** Opens a telnet session on a device and returns the session's id. With
    *  a saved login (its vault id, never the password) the session logs in
