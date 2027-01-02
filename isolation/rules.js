@@ -280,7 +280,7 @@
     ssh_keepalive: ["id", "seconds", "keepAwake"],
     ssh_log_start: ["id", "folder", "device", "address", "site", "pattern", "began"],
     ssh_log_stop: ["id"],
-    ssh_open: ["address", "credentialId", "login", "port", "cols", "rows", "keepaliveSeconds", "via", "viaPort", "keepAwake", "deviceId"],
+    ssh_open: ["address", "credentialId", "login", "port", "cols", "rows", "keepaliveSeconds", "via", "viaPort", "keepAwake", "deviceId", "anySaved"],
     ssh_resize: ["id", "cols", "rows"],
     ssh_send: ["id", "bytes"],
     terminal_clipboard_text: [],

@@ -443,6 +443,11 @@ export const en = {
   'commandPalette.kindShape': 'Shape',
   // Every SSH login the project keeps is tried, not only the first.
   'credentialPicker.useAllProjectLogins': { one: 'Use this project’s saved login — {first}', other: 'Use all {count} of this project’s saved logins — starting with {first}' },
+  'credentialPicker.startWith': 'Start with this project’s saved login — {first}',
+  'credentialPicker.heldBack': {
+    one: '{count} other saved login is marked Only where chosen, so it is not tried. Change that in Settings, under Credentials.',
+    other: '{count} other saved logins are marked Only where chosen, so they are not tried. Change that in Settings, under Credentials.',
+  },
   'credentialPicker.allTriedHint': 'A device that refuses one login is tried with the next, each saved login of this project once, then any second login typed for the run. Saved under Settings.',
   'credentialPicker.unlock': 'Unlock the vault',
   'credentialPicker.unlockHint': 'The vault that holds this project’s saved logins is locked. Its passphrase opens it.',
@@ -455,6 +460,7 @@ export const en = {
   'credentialPicker.unlockToChoose': 'Unlock the credential vault to choose one',
   'credentialPicker.none': 'None',
   'credentialPicker.nothingSaved': 'Nothing saved yet',
+  'credentialPicker.othersTriedBut': 'If the device refuses it, this project’s other saved logins are tried, apart from those marked Only where chosen.',
   'credentialPicker.othersTried': 'If the device refuses it, every other saved login of this project is tried.',
   'credentialPicker.triedBeforeAnythingTyped': 'Tried before anything typed here. Saved under Settings.',
   'credentialPicker.theVaultIsShared': 'The vault is shared by every project on this computer. This project does not use these.',

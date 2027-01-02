@@ -442,7 +442,9 @@ fn offered(
 ///
 /// With a saved login, the credential comes out of the vault by id,
 /// exactly as a crawl's does, its use is recorded the same way, and the
-/// project's other SSH logins follow it for a device that refuses it. With
+/// project's other SSH logins follow it for a device that refuses it: with
+/// `any_saved`, for a device with no login of its own, every one of them,
+/// those kept to chosen devices too. With
 /// a login typed in the Connect form, that login alone is offered, once:
 /// nothing follows it, nothing of it is recorded or remembered, and it is
 /// dropped, and overwritten, as soon as the device has answered.
@@ -465,6 +467,7 @@ pub async fn ssh_open(
     via_port: Option<u16>,
     keep_awake: Option<bool>,
     device_id: Option<String>,
+    any_saved: Option<bool>,
 ) -> CmdResult<String> {
     // A login saved for Windows servers goes to a server of the project
     // and to nothing else: alone, once, the way `server_open` sends it,
@@ -526,32 +529,42 @@ pub async fn ssh_open(
     };
     let store = crate::discovery::load_host_keys(&state)?;
     let mut first_contact = false;
-    let (offer, logins) =
+    let at = (offered_to, dialled);
+    let mut kept = |offer: crate::vault_commands::LoginChain| {
+        let mut logins = offer.credentials();
+        // A host met for the first time is not yet known to be the device:
+        // one that refuses would be handed every password kept. It is
+        // offered one; its key is remembered, and a second try goes on to
+        // the rest.
+        first_contact = offer.remembered_at.is_none()
+            && logins.len() > 1
+            && store
+                .lock()
+                .map(|s| s.known(offered_to, dialled).is_none())
+                .unwrap_or(true);
+        if first_contact {
+            logins.truncate(1);
+        }
+        (Some(offer), logins)
+    };
+    // A device with no login of its own is offered every one the project
+    // keeps. Not through a neighbour, which would be handed them all in the
+    // device's place.
+    let (offer, logins) = if any_saved == Some(true) && login.is_none() && via.is_none() {
+        let first = credential_id.as_deref().filter(|id| !id.trim().is_empty());
+        kept(
+            crate::vault_commands::ssh_login_chain_any(&state, project.as_deref(), first, at)?
+                .ok_or("No SSH login is saved for this project. Type a user name and a password to connect.")?,
+        )
+    } else {
         match offered(credential_id, login, false, via.is_some())? {
-            Offered::Saved(id) => {
-                let offer = crate::vault_commands::ssh_login_chain_for(
-                    &state,
-                    project.as_deref(),
-                    &id,
-                    true,
-                    (offered_to, dialled),
-                )?;
-                let mut logins = offer.credentials();
-                // A host met for the first time is not yet known to be the
-                // device: one that refuses would be handed every password
-                // kept. It is offered one; its key is remembered, and a
-                // second try goes on to the rest.
-                first_contact = offer.remembered_at.is_none()
-                    && logins.len() > 1
-                    && store
-                        .lock()
-                        .map(|s| s.known(offered_to, dialled).is_none())
-                        .unwrap_or(true);
-                if first_contact {
-                    logins.truncate(1);
-                }
-                (Some(offer), logins)
-            }
+            Offered::Saved(id) => kept(crate::vault_commands::ssh_login_chain_for(
+                &state,
+                project.as_deref(),
+                &id,
+                true,
+                at,
+            )?),
             Offered::Typed(typed) => {
                 corelens_discover::ssh::say_login_kind("Terminal", false, 0);
                 (None, vec![typed])
@@ -560,7 +573,8 @@ pub async fn ssh_open(
                 "Choose a saved login, or type a user name and a password, to connect over SSH."
                     .into(),
             ),
-        };
+        }
+    };
 
     let options = crate::device_port::ssh_options(dialled);
 

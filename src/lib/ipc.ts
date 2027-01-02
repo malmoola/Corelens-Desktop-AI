@@ -5347,6 +5347,9 @@ export const ipc = {
     /** The neighbour's own SSH port, for a session through it; `port` is
      *  the device's. */
     viaPort?: number,
+    /** The device has no login of its own: every SSH login the project
+     *  keeps is tried in turn, `credentialId` first where one is named. */
+    anySaved?: boolean,
   ) {
     if (!isDesktop) throw new BackendUnavailable('An SSH session');
     return invoke<string>('ssh_open', {
@@ -5358,6 +5361,7 @@ export const ipc = {
       // Left out, not null, when the session is direct.
       ...(via ? { via, ...(viaPort ? { viaPort } : {}) } : {}),
       ...(deviceId ? { deviceId } : {}),
+      ...(anySaved && !login ? { anySaved } : {}),
     });
   },
   /** Opens a telnet session on a device and returns the session's id. With

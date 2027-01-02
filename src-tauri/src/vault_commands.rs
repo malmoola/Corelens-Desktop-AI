@@ -1717,7 +1717,20 @@ fn export_use(
 /// other logins), then every other one the project keeps, by label.
 /// The login the run starts with is never repeated, and with no project open
 /// nothing is added.
+///
+/// A login kept to the devices it is chosen for is not among them.
 pub fn project_login_order(state: &AppState, sent: &[String], first: Option<&str>) -> Vec<String> {
+    login_order_for_run(state, sent, first, false)
+}
+
+/// [`project_login_order`], with `every` the logins kept to chosen devices
+/// too: for a session a person opens on one device with no login of its own.
+fn login_order_for_run(
+    state: &AppState,
+    sent: &[String],
+    first: Option<&str>,
+    every: bool,
+) -> Vec<String> {
     // Unreadable, no login is offered in turn: one of them may be marked.
     let Some(chosen_only) = state
         .db
@@ -1746,7 +1759,7 @@ pub fn project_login_order(state: &AppState, sent: &[String], first: Option<&str
         None => Vec::new(),
     };
     let mut order = login_order(sent, &kept, first);
-    order.retain(|id| !chosen_only.contains(id));
+    order.retain(|id| every || !chosen_only.contains(id));
     order
 }
 
@@ -1815,8 +1828,17 @@ pub fn kept_logins_for_run(
 /// accepts can be recorded. A kept login that has gone, or will not open, is
 /// one fewer to try; the chosen one must open.
 pub fn ssh_login_chain(state: &AppState, first: &str) -> CmdResult<Vec<(String, Credentials)>> {
+    login_chain(state, first, false)
+}
+
+/// [`ssh_login_chain`], with `every` the logins kept to chosen devices too.
+fn login_chain(
+    state: &AppState,
+    first: &str,
+    every: bool,
+) -> CmdResult<Vec<(String, Credentials)>> {
     let mut chain = vec![(first.to_string(), ssh_credentials(state, first)?)];
-    for id in project_login_order(state, &[], Some(first)) {
+    for id in login_order_for_run(state, &[], Some(first), every) {
         if !credential_exists(state, &id) {
             continue;
         }
@@ -1893,9 +1915,49 @@ pub fn ssh_login_chain_for(
     project: Option<&str>,
     first: &str,
     picked: bool,
+    at: (&str, u16),
+) -> CmdResult<LoginChain> {
+    chain_at(
+        state,
+        project,
+        ssh_login_chain(state, first)?,
+        usize::from(picked),
+        at,
+    )
+}
+
+/// Every SSH login the project keeps, for one device a person opens a
+/// session on that has no login of its own: the one it accepted last time,
+/// then `first` (the project's default, where there is one), then the rest,
+/// those kept to chosen devices among them. `None` where the project keeps
+/// no SSH login.
+pub fn ssh_login_chain_any(
+    state: &AppState,
+    project: Option<&str>,
+    first: Option<&str>,
+    at: (&str, u16),
+) -> CmdResult<Option<LoginChain>> {
+    let first = match first {
+        Some(id) => Some(id.to_string()),
+        None => login_order_for_run(state, &[], None, true)
+            .into_iter()
+            .next(),
+    };
+    let Some(first) = first else {
+        return Ok(None);
+    };
+    chain_at(state, project, login_chain(state, &first, true)?, 0, at).map(Some)
+}
+
+/// `logins` as the host at `at` is offered them: the one it accepted last
+/// time goes ahead of all but the first `kept`.
+fn chain_at(
+    state: &AppState,
+    project: Option<&str>,
+    mut logins: Vec<(String, Credentials)>,
+    kept: usize,
     (host, port): (&str, u16),
 ) -> CmdResult<LoginChain> {
-    let mut logins = ssh_login_chain(state, first)?;
     let project = project
         .map(str::to_string)
         .or_else(|| crate::commands::open_project(state))
@@ -1908,7 +1970,6 @@ pub fn ssh_login_chain_for(
         }
     }
     let memory = AcceptedLogins::load(state, &project);
-    let kept = usize::from(picked);
     let remembered_at = memory.of(host, &[port], None).and_then(|last| {
         corelens_discover::ssh::remembered_login_first(&mut logins, kept, |(id, _)| *id == last)
             .then(|| logins.iter().position(|(id, _)| *id == last))
@@ -2495,6 +2556,20 @@ mod kept_login_tests {
                 .collect::<Vec<_>>()
         };
         assert_eq!(at(22), ["cred-1"]);
+        // Opened on a device with no login of its own, each is tried, with
+        // the project's default first or with none.
+        let any = |first| {
+            super::ssh_login_chain_any(&state, None, first, ("192.0.2.1", 22))
+                .unwrap()
+                .unwrap()
+                .logins
+                .into_iter()
+                .map(|(id, _)| id)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(any(Some("cred-1")), ["cred-1", "cred-2"]);
+        assert_eq!(any(Some("cred-2")), ["cred-2", "cred-1"]);
+        assert_eq!(any(None).len(), 2);
         crate::db::remember_accepted_login(
             &state.db.lock().unwrap(),
             "p1",

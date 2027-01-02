@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { credentialsUsedBy } from '../lib/credentialScope';
+import { loginsInTurn } from '../lib/loginsInTurn';
 import { ipc, isDesktop, type CredentialSummary } from '../lib/ipc';
 import { deviceLogins } from '../state/chromeSelectors';
 import { useStore } from '../state/store';
@@ -159,6 +160,8 @@ export function CredentialPicker({
   const elsewhere = saved.length - offered.length;
 
   const projectLogin = remember ? saved.find((c) => c.id === wanted) : undefined;
+  // What the run tries after its first login, so the tick says what it does.
+  const { inTurn, held } = loginsInTurn(saved, chosen ?? wanted);
   const usingProject = Boolean(wanted) && chosen === wanted;
 
   const chosenLabel = saved.find((c) => c.id === chosen)?.label;
@@ -240,7 +243,9 @@ export function CredentialPicker({
               setKept(null);
             }} />
           {triesAll && kind === 'ssh'
-            ? t('credentialPicker.useAllProjectLogins', { count: saved.length, first: projectLogin.label })
+            ? inTurn.length === 0 && held.length > 0
+              ? t('credentialPicker.startWith', { first: projectLogin.label })
+              : t('credentialPicker.useAllProjectLogins', { count: inTurn.length + 1, first: projectLogin.label })
             : <>Use this project&rsquo;s saved {kind === 'ssh' ? 'login' : 'SNMP credential'} first — {projectLogin.label}</>}
         </label>
       )}
@@ -276,6 +281,9 @@ export function CredentialPicker({
             ))}
           </select>
         </label>
+      )}
+      {triesAll && kind === 'ssh' && unlocked && held.length > 0 && (
+        <span className="cv-muted cv-cred-others" data-hint="logins-held">{t('credentialPicker.heldBack', { count: held.length })}</span>
       )}
       {(usable || chosenUnresolved) && elsewhere > 0 && !showEverything && (
         <button
@@ -497,11 +505,16 @@ export function SavedCredentialSelect({
     )
   );
   if (!triesAll || kind !== 'ssh' || !value) return unlock ? <>{select}{unlock}</> : select;
+  const { inTurn, held } = loginsInTurn(saved ?? [], value);
   return (
     <>
       {select}
       {unlock}
-      <span className="cv-muted cv-cred-others" data-hint="others-tried">{t('credentialPicker.othersTried')}</span>
+      {(held.length === 0 || inTurn.length > 0) && (
+        <span className="cv-muted cv-cred-others" data-hint="others-tried">
+          {t(held.length === 0 ? 'credentialPicker.othersTried' : 'credentialPicker.othersTriedBut')}
+        </span>
+      )}
     </>
   );
 }

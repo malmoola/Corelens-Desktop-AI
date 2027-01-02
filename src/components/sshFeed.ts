@@ -378,7 +378,7 @@ function lastWords(ended: SshTab | undefined, reason: string): string {
   // A session whose login was typed keeps nothing to log in with again:
   // Enter brings the form back, for the login to be typed again.
   if (ended?.typed && !ended.telnet) line += `\x1b[2m${t('ssh.typedAgain')}\x1b[0m\r\n`;
-  else if (ended?.credentialId || ended?.console || ended?.telnet) line += `\x1b[2m${t('ssh.pressEnter')}\x1b[0m\r\n`;
+  else if (ended?.credentialId || ended?.anySaved || ended?.console || ended?.telnet) line += `\x1b[2m${t('ssh.pressEnter')}\x1b[0m\r\n`;
   return line;
 }
 

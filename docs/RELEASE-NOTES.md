@@ -14,7 +14,11 @@ Newest first.
 **Changed**
 - **A new SSH login goes only to devices it is chosen for.** Untick **Only
   where chosen** beside it to have it tried in turn on other devices. Logins
-  you saved before stay as they were; a notice offers to change them all.
+  you saved before stay as they were; a notice offers to change them all. A
+  discovery or a backup says how many logins it tries.
+- **SSH to a device with no login of its own tries every saved login**, the
+  one it accepted last time first. A device met for the first time is offered
+  one; connect again for the rest.
 - **Ask AI and Diagnose network send no login to a device met for the first
   time.** Its SSH host key waits for your approval first.
 - **An attachment on another computer asks before it is opened**, naming that
