@@ -1080,3 +1080,23 @@ fn a_step_that_would_hide_part_of_itself_is_refused() {
     shown[0].body = Some(json!({ "name": "<removed-by-corelens>" }));
     assert_eq!(hidden_in(&given, &shown), Some(0));
 }
+
+#[test]
+fn the_vendors_own_names_for_a_secret_are_known() {
+    for k in ["v3AuthPass", "v3PrivPass", "regKey", "keyString", "authPwd"] {
+        assert!(super::secret_key(k), "{k}");
+    }
+    for k in ["bypass", "enabled", "keyId", "name"] {
+        assert!(!super::secret_key(k), "{k}");
+    }
+}
+
+#[test]
+fn a_path_holds_no_part_that_is_dropped_on_the_way() {
+    for p in ["/a/./b", "/a//b", "//a", "/a/b#c", "/./a"] {
+        assert!(!super::path_ok(p), "{p}");
+    }
+    for p in ["/a/b", "/a/b/", "/a/b?x=1&y=//z"] {
+        assert!(super::path_ok(p), "{p}");
+    }
+}

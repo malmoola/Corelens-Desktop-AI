@@ -218,7 +218,7 @@ fn rules() -> &'static (Vec<Rule>, RegexSet) {
             plain(r"(?:^|\s)((?:authentication-mode|privacy-mode)(?: [a-z0-9-]+)?(?: \d+)? (?:cipher|simple|plain)) (?P<v>\S+)"),
             plain(r"(?:^|\s)((?:shared-key|pass-phrase|key (?:authentication|accounting))(?: (?:cipher|simple))?) (?P<v>\S+)"),
             // MikroTik RouterOS: `name=value` on a command line.
-            plain(r#"(?i)(?:^|\s)((?:password|secret|passphrase|wpa-pre-shared-key|wpa2-pre-shared-key|pre-shared-key|authentication-password|encryption-password|private-key|psk)=)(?P<v>"[^"]*"|\S+)"#),
+            plain(r#"(?i)(?:^|\s)([\w.-]*(?:password|secret|passphrase|pre-?shared-key|private-key|psk)=)(?P<v>"[^"]*"|\S+)"#),
             // A UniFi switch's `mca-dump`: the guest portal's token.
             plain(r#"("guest_token": ")(?P<v>[^"]*)(")"#),
         ];
@@ -740,6 +740,17 @@ pub fn looks_clean(text: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_routeros_secret_under_any_of_its_names_is_masked() {
+        for l in [
+            "add interface=wg1 preshared-key=\"EXAMPLE-VALUE\" public-key=abc",
+            "add name=l2tp1 ipsec-secret=EXAMPLE-VALUE",
+            "set wifi1 security.passphrase=EXAMPLE-VALUE",
+        ] {
+            assert!(!scrub(l).contains("EXAMPLE-VALUE"), "{l}");
+        }
+    }
 
     /// Every kind the spec names, and each vendor's spelling. The values are
     /// obviously fake — a test fixture is never a plausible credential.

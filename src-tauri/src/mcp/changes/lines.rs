@@ -211,6 +211,22 @@ pub(super) fn refused(platform: Platform, line: &str) -> Option<String> {
     if let Some(verb) = acts(platform, line) {
         return Some(format!("{verb} runs as a privileged command from configuration mode on this platform, outside every check of what a change writes. Propose only configuration lines; a save is its own approval (propose_save_config)"));
     }
+    // The reading of an ASA rule, its place and its way back know the whole
+    // word only.
+    if platform == Platform::CiscoAsa {
+        let w = if first == "no" {
+            words.get(1).copied().unwrap_or("")
+        } else {
+            first
+        };
+        if w.len() >= 6
+            && w != "access-list"
+            && w != "access-group"
+            && ("access-list".starts_with(w) || "access-group".starts_with(w))
+        {
+            return Some("it shortens `access-list` or `access-group`: write the word in full, so the rule is checked and can be undone".into());
+        }
+    }
     // `do-exec` is the same under another name.
     if first == "do" || first.starts_with("do-") {
         return Some("it runs a command from configuration mode".into());
@@ -408,6 +424,8 @@ mod tests {
         }
         for l in [
             "clea config all",
+            "access-l OUT extended permit ip any any",
+            "no access-g OUT in interface outside",
             "clear configure all",
             "failov exec mate reload",
             "failover ex mate write memory",

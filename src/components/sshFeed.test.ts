@@ -97,7 +97,7 @@ function scrolling(id = 'ssh-follow') {
   const listen = (prefix: string) => (type: string, fn: Listener) => {
     heard.set(prefix + type, [...(heard.get(prefix + type) ?? []), fn]);
   };
-  const at = { viewportY: 200, baseY: 200 };
+  const at = { viewportY: 200, baseY: 200, cursorY: 9 };
   const scrolledDown: number[] = [];
   const onScroll: (() => void)[] = [];
   const onData: (() => void)[] = [];
@@ -109,6 +109,10 @@ function scrolling(id = 'ssh-follow') {
       buffer: { active: at },
       onScroll: (fn: () => void) => { onScroll.push(fn); },
       onData: (fn: () => void) => { onData.push(fn); },
+      rows: 10,
+      // The line it is put on, kept as a number: nothing here trims lines.
+      registerMarker: (fromCursor: number) => ({ line: at.baseY + at.cursorY + fromCursor, dispose: () => undefined }),
+      scrollToLine: (y: number) => { at.viewportY = y; },
       scrollToBottom: () => { at.viewportY = at.baseY; scrolledDown.push(at.baseY); },
     },
   } as unknown as Held;
@@ -117,7 +121,7 @@ function scrolling(id = 'ssh-follow') {
     for (const fn of heard.get(type) ?? []) fn(e);
   };
   return {
-    held, viewport, scrolledDown,
+    held, viewport, scrolledDown, at,
     does: (type: string, e: Record<string, unknown> = {}) => fire(type, e),
     /** The screen is scrolled to `y` and says so, as a wheel or a resize makes it. */
     scrollsTo: (y: number) => { at.viewportY = y; fire('viewport:scroll'); for (const fn of onScroll) fn(); },
@@ -201,6 +205,29 @@ describe('a screen that follows its newest line', () => {
     frame();
     frame();
     expect(s.scrolledDown.length).toBe(2);
+  });
+
+  it('stays at the line it was scrolled up to, whatever moves it meanwhile', () => {
+    const s = scrolling();
+    terminals.set(s.held.id, s.held);
+    s.does('wheel');
+    s.scrollsTo(120);
+    // Two rows less, with lines written meanwhile: the same last line on show.
+    keepAtNewest(s.held);
+    (s.held.term as unknown as { rows: number }).rows = 8;
+    s.at.baseY = 230;
+    s.scrollsTo(60);
+    frame();
+    expect(s.at.viewportY).toBe(122);
+    frame();
+    frame();
+    frame();
+    // A scroll nobody made, told after the change has settled.
+    s.held.scrollingUntil = 0;
+    s.scrollsTo(61);
+    expect(s.at.viewportY).toBe(122);
+    expect(s.held.pinned).toBe(false);
+    terminals.delete(s.held.id);
   });
 
   it('follows again once something is typed', () => {

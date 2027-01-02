@@ -11,19 +11,22 @@ use serde_json::Value;
 use super::model::{ApiChange, Method};
 use crate::mcp::redact;
 
+/// One line of the document, whatever the proposer wrote: a line break or
+/// markup in it would begin or hide a part of the document.
 fn line(text: &str, secrets: &redact::Secrets) -> String {
-    redact::gate(text, secrets).unwrap_or_else(|_| redact::MARK.to_string())
+    let clean = redact::gate(text, secrets).unwrap_or_else(|_| redact::MARK.to_string());
+    crate::mcp::audit::one_line(&clean)
 }
 
 /// A table cell: one line, no pipe.
 fn cell(text: &str, secrets: &redact::Secrets) -> String {
-    line(text, secrets)
-        .replace('|', "/")
-        .replace(['\n', '\r'], " ")
+    line(text, secrets).replace('|', "/")
 }
 
 fn pretty(v: &Value, secrets: &redact::Secrets) -> String {
-    serde_json::to_string_pretty(&super::sealed(v.clone(), secrets)).unwrap_or_default()
+    serde_json::to_string_pretty(&super::sealed(v.clone(), secrets))
+        .unwrap_or_default()
+        .replace("```", "'''")
 }
 
 /// Where the vendor's interface is, as the document names it.

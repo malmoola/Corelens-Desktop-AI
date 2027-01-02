@@ -557,6 +557,7 @@ export function VaultSettings({ scope }: { scope: 'machine' | 'project' }) {
                   <th>{t('vaultSettings.for')}</th>
                   <th>{t('vaultSettings.user')}</th>
                   {workspace && <th>{t('vaultSettings.keptFor')}</th>}
+                  <th title={t('vaultSettings.onlyWhereChosenHint')}>{t('vaultSettings.onlyWhereChosen')}</th>
                   <th />
                 </tr>
               </thead>
@@ -571,6 +572,13 @@ export function VaultSettings({ scope }: { scope: 'machine' | 'project' }) {
                         {c.forWorkspace ? t('vaultSettings.everyProjectOf', { name: workspace.name }) : t('vaultSettings.thisProject')}
                       </td>
                     )}
+                    <td>
+                      {c.kind === 'ssh' && (
+                        <input type="checkbox" data-field="only-where-chosen" aria-label={t('vaultSettings.onlyWhereChosenFor', { name: c.label })}
+                          title={t('vaultSettings.onlyWhereChosenHint')} checked={!!c.onlyWhereChosen}
+                          onChange={(e) => void ipc.credentialOnlyWhereChosen(c.id, e.target.checked).catch((err: unknown) => setProblem(problemText(err))).finally(refresh)} />
+                      )}
+                    </td>
                     <td>
                       <button type="button" className="cv-btn cv-btn-small" data-action="replace-credential"
                         onClick={() => {

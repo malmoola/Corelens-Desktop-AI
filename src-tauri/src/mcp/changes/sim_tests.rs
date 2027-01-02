@@ -108,6 +108,7 @@ async fn served_as(
     let mut net = network(name);
     edit(&mut net);
     let sim = Simulator::start(&net, None, 0).await.unwrap();
+    crate::mcp::fake_keys::approve_all(&sim);
     let state = crate::mcp::roundtrip::app_state_as("unused", true);
     let package: db::ProjectPackage = serde_json::from_value(json!({
         "meta": { "id": "p1", "name": "Simulated", "customer": "", "site": "HQ", "created_at": 1, "updated_at": 1 },

@@ -1033,6 +1033,9 @@ fn main() {
             vault_commands::export_workspace_vault,
             vault_commands::import_workspace_vault,
             vault_commands::delete_credential,
+            vault_commands::credential_only_where_chosen,
+            vault_commands::credentials_tried_in_turn,
+            vault_commands::credentials_tried_in_turn_settle,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Corelens")

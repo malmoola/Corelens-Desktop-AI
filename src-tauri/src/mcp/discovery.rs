@@ -434,7 +434,10 @@ pub async fn propose(host: &Host<'_>, project: &str, arguments: &Value) -> Raw {
             // run tries them, as a show command picks one.
             let first = crate::vault_commands::project_login_order(state, &[], None)
                 .into_iter()
-                .find_map(|id| ssh.iter().find(|c| c.0 == id));
+                .find_map(|id| ssh.iter().find(|c| c.0 == id))
+                // Each is offered only where the person chose it: the
+                // approval below is where they choose.
+                .or(ssh.first());
             match first {
                 Some(c) => (Some(c.0.clone()), Some(c.1.clone())),
                 None => return raw(Err("This project has no saved SSH login. Ask the engineer to save one in Settings > Credentials; never ask them to type a password into the chat.".to_string())),
@@ -491,7 +494,11 @@ pub async fn propose(host: &Host<'_>, project: &str, arguments: &Value) -> Raw {
         }
     }
     // Unasked only where every target is the engineer's or the project's.
-    let auto = from_chat && unvouched.is_empty();
+    let auto = from_chat
+        && unvouched.is_empty()
+        && credential_id
+            .as_deref()
+            .is_none_or(|id| crate::vault_commands::tried_in_turn(state, id));
     let offered: Vec<String> = match &credential_id {
         Some(first) => std::iter::once(first.clone())
             .chain(crate::vault_commands::project_login_order(
@@ -515,10 +522,11 @@ pub async fn propose(host: &Host<'_>, project: &str, arguments: &Value) -> Raw {
         .clamp(1, 500) as usize;
     let asked_by = match &host.source {
         super::Source::Chat { provider, model } => format!("{provider} {model}").trim().to_string(),
-        super::Source::Mcp { client } => client.clone().unwrap_or_default(),
+        // The name is the client's own word, so what it is comes with it.
+        super::Source::Mcp { .. } => host.source.describe(),
         _ => String::new(),
     };
-    let id = format!("disc-{}", crate::db::now_ms());
+    let id = format!("disc-{}", uuid::Uuid::new_v4().simple());
     // In the ledger before the window hears of it, so before anything is
     // contacted: who asked, for what, and whether anybody is asked first.
     // A request that cannot be recorded is not made.

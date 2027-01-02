@@ -180,6 +180,10 @@ pub fn check_confirmations(
             .iter()
             .find(|t| t.seq == *seq)
             .ok_or("That proposal has no such device.")?;
+        if needs_typed_name_in(change, t) && t.device.trim().is_empty() {
+            // Nothing typed would be its name.
+            return Err("This device has no name to type. Give it one in its inspector, then propose the change again.".into());
+        }
         if needs_typed_name_in(change, t)
             && typed.get(n).map(|s| s.trim()) != Some(t.device.as_str())
         {

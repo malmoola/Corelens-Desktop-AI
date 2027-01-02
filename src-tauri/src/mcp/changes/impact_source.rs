@@ -33,7 +33,7 @@ use crate::mcp::{project, redact};
 use crate::vault_commands::db_err;
 
 /// One device the run reached.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub(crate) struct RunDevice {
     /// The name the run knows it by, as its links name it.
     pub name: String,
@@ -99,15 +99,30 @@ impl Source {
         std::borrow::Cow::Owned(seen)
     }
 
-    /// The device `label` at `address` names: the run's device of that
-    /// name, else the one collected at that address.
+    /// The device `label` at `address` names: the one collected at that
+    /// address, else the run's one device of that name.
     pub fn device(&self, label: &str, address: &str) -> Option<&RunDevice> {
-        let key = name_key(label);
-        self.devices
-            .iter()
-            .find(|d| name_key(&d.name) == key)
-            .or_else(|| self.devices.iter().find(|d| d.host == address))
+        at(&self.devices, label, &[address])
     }
+}
+
+/// The device of `devices` the diagram's `label` is, at one of `addresses`:
+/// of that name there, else the only one there, else the only one of that
+/// name. Several stand at one address behind its ports, and a name is what
+/// a device says of itself, so neither alone settles it.
+fn at<'d>(devices: &'d [RunDevice], label: &str, addresses: &[&str]) -> Option<&'d RunDevice> {
+    let key = name_key(label);
+    let named = |d: &&RunDevice| name_key(&d.name) == key;
+    let here = |d: &&RunDevice| addresses.contains(&d.host.as_str());
+    let only = |keep: &dyn Fn(&&RunDevice) -> bool| {
+        let mut of = devices.iter().filter(keep);
+        of.next().filter(|_| of.next().is_none())
+    };
+    devices
+        .iter()
+        .find(|d| here(d) && named(d))
+        .or_else(|| only(&here))
+        .or_else(|| only(&named))
 }
 
 /// The project's newest collection run that reached a device and is not
@@ -187,10 +202,20 @@ pub(crate) fn load(conn: &rusqlite::Connection, run_id: &str) -> rusqlite::Resul
             })
             .unwrap_or_default();
         // The tables a command this run planned or asked fills that it
-        // never had answered: refused, failed, or with no reply at all.
+        // never had answered: refused, failed, or with no reply at all. One
+        // asked in each VRF is answered in each: one VRF's reply says
+        // nothing of another's.
+        let place = |e: &cdb::LogEntry| {
+            (
+                e.step_id.clone(),
+                e.context_kind.clone(),
+                e.context_name.clone(),
+            )
+        };
+        let answered_in: BTreeSet<_> = log.iter().filter(|e| e.status == "ok").map(place).collect();
         let mut incomplete: BTreeSet<String> = log
             .iter()
-            .filter(|e| e.status != "ok" && !answered.contains(&e.step_id))
+            .filter(|e| e.status != "ok" && !answered_in.contains(&place(e)))
             .flat_map(|e| e.feeds.iter().cloned())
             .collect();
         let planned = summary
@@ -210,6 +235,26 @@ pub(crate) fn load(conn: &rusqlite::Connection, run_id: &str) -> rusqlite::Resul
                         .filter_map(Value::as_str)
                         .map(str::to_string),
                 );
+            }
+        }
+        // A run kept to light commands, or to chosen ones, left steps out
+        // before the plan was kept, so nothing above names them: a heavy
+        // step every device is asked is missing from it.
+        if let Some(c) = crate::mcp::changes::verify::catalog_of_os(d.os.as_deref()) {
+            let named: BTreeSet<&str> = planned
+                .iter()
+                .filter_map(|s| s.get("id").and_then(Value::as_str))
+                .chain(log.iter().map(|e| e.step_id.as_str()))
+                .collect();
+            let left: Vec<_> = c
+                .commands
+                .iter()
+                .filter(|c| {
+                    c.weight() == corelens_catalog::Weight::Heavy && !named.contains(c.id.as_str())
+                })
+                .collect();
+            if !named.is_empty() && left.iter().any(|c| c.gate == "always") {
+                incomplete.extend(left.iter().flat_map(|c| c.feeds.iter().cloned()));
             }
         }
         let mut tables: BTreeMap<String, Vec<CitedRow>> = BTreeMap::new();
@@ -630,6 +675,10 @@ pub(crate) fn flows_of_interest(
             }
         }
     }
+    // The project's own flows keep a place: a proposal naming many would
+    // otherwise leave them out.
+    let own = (diagnose.len() + checks.len()).min(MAX_FLOWS / 2);
+    let proposal = &proposal[..proposal.len().min(MAX_FLOWS - own)];
     let mut out = paths::flows_of_interest(proposal, &diagnose, &checks);
     for end in out.iter_mut().flat_map(|f| [&mut f.from, &mut f.to]) {
         if let Some(n) = names.get(&end.trim().to_lowercase()) {
@@ -790,11 +839,10 @@ pub(crate) fn blast_radius(
                 ));
                 continue;
             };
-            let Some(rd) = s
-                .devices
-                .iter()
-                .find(|x| name_key(&x.name) == name_key(name))
-            else {
+            let addresses = d.addresses();
+            let addresses: Vec<&str> = addresses.iter().map(|(_, a)| a.as_str()).collect();
+            let rd = at(&s.devices, name, &addresses);
+            let Some(rd) = rd else {
                 neighbours_seen.push(not(
                     label,
                     Some(address),
@@ -802,7 +850,7 @@ pub(crate) fn blast_radius(
                 ));
                 continue;
             };
-            let os = s.run.device(name).and_then(|r| r.os.clone());
+            let os = s.run.device(&rd.name).and_then(|r| r.os.clone());
             let Some(platform) = platform_of_os(os.as_deref()) else {
                 neighbours_seen.push(not(
                     label,
@@ -1019,6 +1067,13 @@ mod tests {
             "{refused}"
         );
         assert!(check_confirmations(&change, &[0], &["SW1".into()]).is_ok());
+
+        // With no name there is nothing to type, and nothing typed is not it.
+        change.targets[0].device = String::new();
+        for typed in [&[][..], &[String::new()][..]] {
+            let refused = check_confirmations(&change, &[0], typed).unwrap_err();
+            assert!(refused.contains("has no name to type"), "{refused}");
+        }
     }
 
     /// A run that logged in to boxes at one address: each by its name, the
@@ -1066,6 +1121,86 @@ mod tests {
         s
     }
 
+    /// What a run left unread is unread, whichever way it was left out.
+    #[test]
+    fn a_table_not_read_everywhere_is_not_read_whole() {
+        let conn = crate::db::open(std::path::Path::new(":memory:")).unwrap();
+        conn.execute(
+            "INSERT INTO projects (id, name, created_at, updated_at) VALUES ('p1','P',0,0)",
+            [],
+        )
+        .unwrap();
+        cdb::open_run(&conn, "run-1", "p1", "192.0.2.1", false, None, "live").unwrap();
+        cdb::write_device(
+            &conn,
+            "run-1",
+            "d1",
+            "192.0.2.1",
+            Some("cisco_ios"),
+            None,
+            &[],
+            "",
+            "SW1#",
+            None,
+            &[],
+            None,
+            &[],
+            None,
+        )
+        .unwrap();
+        let catalog =
+            crate::mcp::changes::verify::catalog_of_os(Some("cisco_ios")).expect("a catalog");
+        // Every step answered, in two VRFs where it is asked in each.
+        let mut seq = 0;
+        let mut log = |step: &str, feeds: &[String], vrf: Option<&str>, status: &str| {
+            seq += 1;
+            let e = cdb::LogEntry {
+                device_id: "d1".into(),
+                seq,
+                step_id: step.into(),
+                cmd: step.into(),
+                context_kind: vrf.map(|_| "vrf".into()),
+                context_name: vrf.map(str::to_string),
+                feeds: feeds.to_vec(),
+                status: status.into(),
+                ..Default::default()
+            };
+            cdb::write_log(&conn, "run-1", "d1", seq, &e).unwrap();
+        };
+        let incomplete = || {
+            load(&conn, "run-1").unwrap().run.devices[0]
+                .incomplete
+                .clone()
+        };
+        for c in catalog
+            .commands
+            .iter()
+            .filter(|c| c.weight() == corelens_catalog::Weight::Light)
+        {
+            log(&c.id, &c.feeds, None, "ok");
+        }
+        assert!(
+            incomplete().contains("route"),
+            "a light run read no route table: {:?}",
+            incomplete()
+        );
+        for c in catalog
+            .commands
+            .iter()
+            .filter(|c| c.weight() == corelens_catalog::Weight::Heavy)
+        {
+            log(&c.id, &c.feeds, Some("A"), "ok");
+        }
+        assert!(incomplete().is_empty(), "{:?}", incomplete());
+        let routes = catalog
+            .commands
+            .iter()
+            .find(|c| c.feeds.iter().any(|f| f == "route"))
+            .unwrap();
+        log(&routes.id, &routes.feeds, Some("B"), "error");
+        assert!(incomplete().contains("route"), "VRF B was not read");
+    }
+
     fn shut_uplink(source: &Source, label: &str) -> BlastRadius {
         let secrets = redact::Secrets::new(Vec::new());
         let running = "interface GigabitEthernet1/0/1\n description uplink\n";
@@ -1088,6 +1223,32 @@ mod tests {
         );
         asked.label = label;
         blast_radius(Some(source), &asked).0
+    }
+
+    #[test]
+    fn a_run_s_device_is_the_one_at_the_address_and_never_one_of_two_names() {
+        let devices = [
+            ("EDGE", "192.0.2.9"),
+            ("EDGE", "192.0.2.10"),
+            ("CORE", "192.0.2.1"),
+            ("PE1", "192.0.2.30"),
+            ("PE2", "192.0.2.30"),
+        ]
+        .map(|(name, host)| RunDevice {
+            name: name.into(),
+            host: host.into(),
+            ..Default::default()
+        });
+        let found = |label, address| {
+            at(&devices, label, &[address]).map(|d| (d.name.as_str(), d.host.as_str()))
+        };
+        assert_eq!(found("EDGE", "192.0.2.10"), Some(("EDGE", "192.0.2.10")));
+        assert_eq!(found("EDGE", "192.0.2.1"), Some(("CORE", "192.0.2.1")));
+        assert_eq!(found("EDGE", "192.0.2.77"), None);
+        // Two behind one address's ports are told apart by name.
+        assert_eq!(found("PE2", "192.0.2.30"), Some(("PE2", "192.0.2.30")));
+        assert_eq!(found("PE9", "192.0.2.30"), None);
+        assert_eq!(found("CORE", "198.51.100.1"), Some(("CORE", "192.0.2.1")));
     }
 
     /// Two boxes of one name at one address, of which the run met the one

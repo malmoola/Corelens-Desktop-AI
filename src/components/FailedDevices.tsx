@@ -16,7 +16,8 @@ import { memo, useMemo, useState } from 'react';
 import { t } from '../i18n';
 import { dockOwnerWindow } from '../lib/dockWindow';
 import { failureAddresses, failureGroups, reasonWithoutAddress } from '../lib/failures';
-import { ipc, type CrawlFailure } from '../lib/ipc';
+import type { CrawlFailure } from '../lib/ipc';
+import { openFile } from '../lib/openFile';
 
 /** The two things to do with a list of addresses that failed. */
 function Actions({ addresses, scope, onSeed, onCopy }: {
@@ -94,7 +95,7 @@ export const FailedDevices = memo(function FailedDevices({ failures, onUseAsSeed
                       {t('crawl.support.copyPath')}
                     </button>
                     <button type="button" className="cv-btn cv-btn-small"
-                      onClick={() => void ipc.openAttachment(f.transcriptPath ?? '', true)}>
+                      onClick={() => void openFile(f.transcriptPath ?? '', true)}>
                       {t('crawl.support.openFolder')}
                     </button>
                   </div>

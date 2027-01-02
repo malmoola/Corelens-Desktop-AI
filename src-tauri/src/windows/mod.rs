@@ -289,7 +289,11 @@ async fn cleared(
                 std::sync::Arc::clone(&store),
             )
             .await;
-            let shown = store.lock().ok().and_then(|mut s| s.take_unapproved());
+            let shown = store
+                .lock()
+                .ok()
+                .and_then(|mut s| s.take_unapproved().pop())
+                .map(|(_, _, key)| key);
             match (shown, met) {
                 (Some(key), _) => key,
                 (None, Err(e)) => return Err(explain(server, port, &e)),
@@ -489,6 +493,18 @@ const LOST_UNKNOWN: &str = " Corelens could not end it on the server or confirm 
 /// than is read.
 const CUT: &str = "(The command ran to its end. It wrote more than Corelens reads, so only its beginning is here.)";
 
+/// The first lines of what a command wrote, whole ones: the saved secrets
+/// are taken out after this, and one cut in two would not be known.
+fn beginning(text: &str) -> &str {
+    let Some((end, _)) = text.char_indices().nth(4_000) else {
+        return text;
+    };
+    let head = &text[..end];
+    head.rfind('\n')
+        .or_else(|| head.rfind(char::is_whitespace))
+        .map_or("", |at| &head[..at])
+}
+
 /// What a command wrote, as the assistant is given it.
 pub(crate) fn told(out: &Output, limit: Duration) -> Result<String, String> {
     let text = reads::without_secrets(&out.stdout);
@@ -504,7 +520,7 @@ pub(crate) fn told(out: &Output, limit: Duration) -> Result<String, String> {
         (Some(Ended::TooMuch), _) => Err(format!(
             "The command wrote more than Corelens reads, so it was ended.{} Ask for less: fewer rows with Select-Object -First, or fewer columns. Its beginning:\n{}",
             if out.left_running { LEFT_RUNNING } else { "" },
-            text.chars().take(4_000).collect::<String>()
+            beginning(text)
         )),
         (Some(Ended::Lost), _) => Err(format!(
             "The connection to the server was lost while the command was running, before it said how it ended.{} What it had written:\n{text}",
@@ -519,7 +535,7 @@ pub(crate) fn told(out: &Output, limit: Duration) -> Result<String, String> {
         )),
         (None, Some(0)) if out.cut => Ok(format!(
             "{}\n{CUT}",
-            text.chars().take(4_000).collect::<String>()
+            beginning(text)
         )),
         (None, Some(0)) if text.is_empty() && err.is_empty() => {
             Ok("(the command ran and wrote nothing)".into())
@@ -788,6 +804,16 @@ async fn read_inner(
 
 #[cfg(test)]
 mod tests {
+    /// Long output is cut between lines, so no value is cut in two before
+    /// the saved secrets are taken out.
+    #[test]
+    fn long_output_is_cut_between_lines() {
+        let text = format!("{}\nEXAMPLE-VALUE-CUT", "x".repeat(3_990));
+        assert_eq!(super::beginning(&text), "x".repeat(3_990));
+        assert_eq!(super::beginning("short"), "short");
+        assert_eq!(super::beginning(&"y".repeat(5_000)), "");
+    }
+
     /// Every refusal a person can meet when opening a session from the
     /// terminal speaks to them, not about them.
     #[test]

@@ -12,6 +12,7 @@ import { useMemo, useState } from 'react';
 import { uid } from '../../lib/id';
 import { shortInterface } from '../../lib/shortInterface';
 import { ipc } from '../../lib/ipc';
+import { openFile } from '../../lib/openFile';
 import { useRuntimeSlowly, useStore } from '../../state/store';
 import type { DeviceNodeData, LinkData } from '../../types/domain';
 import { t } from '../../i18n';
@@ -91,7 +92,7 @@ export function AttachmentsSection({ nodeId, data }: { nodeId: string; data: Dev
   };
   const open = (p: string, reveal: boolean) => {
     setProblem(null);
-    ipc.openAttachment(p, reveal).catch((e: unknown) => setProblem(e instanceof Error ? e.message : String(e)));
+    openFile(p, reveal).catch((e: unknown) => setProblem(e instanceof Error ? e.message : String(e)));
   };
 
   return (

@@ -237,6 +237,12 @@ pub fn xr_action(first: &str) -> Option<&'static str> {
 /// Why `line` is not typed before approval, where it is not: on Junos
 /// only the statements that edit the candidate, and on IOS XR nothing that
 /// runs a command, leaves configuration mode, commits or discards.
+/// Whether the line has a `|` outside quotes: what follows one can write a
+/// file, on the device or elsewhere.
+pub fn piped(line: &str) -> bool {
+    line.split('"').step_by(2).any(|out| out.contains('|'))
+}
+
 pub fn not_for_trial(platform: Platform, line: &str) -> Option<String> {
     let l = line.trim().to_ascii_lowercase();
     let words: Vec<&str> = l.split_whitespace().collect();
@@ -258,7 +264,7 @@ pub fn not_for_trial(platform: Platform, line: &str) -> Option<String> {
             let moves = matches!(first, "up" | "top")
                 && (words.len() == 1
                     || (first == "up" && words.len() == 2 && words[1].parse::<u8>().is_ok()));
-            !(EDITS.contains(&first) || moves)
+            !(EDITS.contains(&first) || moves) || piped(&l)
         }
         // IOS XR takes any prefix only one command begins with (`commi`
         // for commit, `ab` for abort), so a first word that begins any of
@@ -336,6 +342,18 @@ pub async fn trial(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_junos_line_with_a_pipe_is_not_typed() {
+        assert!(
+            not_for_trial(Platform::Junos, "set system host-name x | save /var/tmp/x").is_some()
+        );
+        assert!(not_for_trial(
+            Platform::Junos,
+            "set interfaces ge-0/0/1 description \"a | b\""
+        )
+        .is_none());
+    }
 
     fn admin() -> Admin {
         Admin::of(Platform::PanOs, "reader", "sw-version: 10.2.4\n")

@@ -132,6 +132,13 @@ pub(crate) fn secret_key(name: &str) -> bool {
             "authkey",
             "authenticationkey",
             "encryptionkey",
+            "regkey",
+            "registrationkey",
+            "keystring",
+            "authpass",
+            "privpass",
+            "passcode",
+            "pwd",
         ]
         .iter()
         .any(|w| k.ends_with(w))
@@ -409,6 +416,14 @@ fn path_ok(path: &str) -> bool {
         && !path.contains("..")
         && !path.contains('%')
         && !path.contains(['\\', '#'])
+        // An empty or `.` part is dropped on the way, so the path sent would
+        // not be the one shown.
+        && !model::without_query(path)
+            .trim_start_matches('/')
+            .trim_end_matches('/')
+            .split('/')
+            .any(|part| part == "." || part.is_empty())
+        && !path.starts_with("//")
         && !path.chars().any(|c| c.is_whitespace() || c.is_control())
 }
 
@@ -1254,8 +1269,8 @@ impl Session {
             }
             ApiTarget::Fmc | ApiTarget::Cdfmc => {
                 use corelens_collect::api::{
-                    api_host_for, cdfmc_host, conntest, fmc, fmc_write, is_cisco_cloud, pin_id,
-                    ApiClient, AwaitsApproval, PinPolicy,
+                    api_host_for, conntest, fmc, fmc_write, pin_id, ApiClient, AwaitsApproval,
+                    PinPolicy,
                 };
                 let host = c
                     .proposal
@@ -1263,15 +1278,11 @@ impl Session {
                     .as_deref()
                     .ok_or("The change names no FMC.")?;
                 let login = crate::vault_commands::api_credentials(state, cred)?;
-                let (api_host, policy) = if c.proposal.target == ApiTarget::Cdfmc {
+                let client = if c.proposal.target == ApiTarget::Cdfmc {
                     // A public site: one of Cisco's own hosts, its certificate
                     // checked as any browser would. No kept fingerprint counts.
-                    let cloud = cdfmc_host(host)
-                        .or_else(|| is_cisco_cloud(host).then_some(host))
-                        .ok_or_else(|| {
-                            format!("{host} is not one of Cisco's hosts for the cloud-delivered FMC, so nothing was sent.")
-                        })?;
-                    (cloud.to_string(), PinPolicy::PublicCa)
+                    fmc_write::cloud_client(host, 60)
+                        .map_err(|e| format!("{e}. Nothing was sent."))?
                 } else {
                     let api_host = api_host_for(host, login.port);
                     let (pin_host, pin_port) = pin_id(&api_host);
@@ -1299,10 +1310,10 @@ impl Session {
                         );
                         return Err(format!("{api_host}'s certificate has not been approved yet, so nothing was sent. Check its fingerprint and approve it in the project's Settings, Host keys, then approve this change again."));
                     };
-                    (api_host, PinPolicy::Pinned(fingerprint))
+                    ApiClient::new(&api_host, PinPolicy::Pinned(fingerprint), 60)
+                        .map_err(|e| e.to_string())?
                 };
-                let client = ApiClient::new(&api_host, policy, 60).map_err(|e| e.to_string())?;
-                crate::vault_commands::note_use(state, project, cred, "API change", &api_host);
+                crate::vault_commands::note_use(state, project, cred, "API change", &client.host);
                 let auth = if c.proposal.target == ApiTarget::Fmc {
                     fmc_write::Auth::Token(
                         fmc::login(&client, &login.username, &login.secret)

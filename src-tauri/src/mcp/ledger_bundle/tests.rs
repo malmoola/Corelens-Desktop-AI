@@ -401,3 +401,40 @@ fn names_are_replaced_whole_and_never_inside_this_workspaces_own() {
         Some("Example Corp A, and [another workspace] alone")
     );
 }
+
+/// Another customer's name as the first part of a host's name, and round
+/// one of this workspace's own, is replaced as well.
+#[test]
+fn another_workspaces_name_inside_a_longer_one_is_replaced() {
+    let r = rig();
+    let conn = r.state.db.lock().unwrap();
+    crate::workspaces::rename(&conn, &r.a, "Core").unwrap();
+    crate::workspaces::rename(&conn, &r.b, "Core Bank").unwrap();
+    let s = scope(&conn, &r.a).unwrap();
+    assert_eq!(
+        redact_text("Core, CORE BANK-FW1 and Core Bank", &s).as_deref(),
+        Some("Core, [another workspace]-FW1 and [another workspace]")
+    );
+}
+
+/// A project's own export is handed over as a workspace's is: what the
+/// application's chain holds of another customer stays out of it.
+#[test]
+fn a_projects_export_withholds_what_the_application_recorded_of_others() {
+    let r = rig();
+    let text = export_project_signed(&r.state, "p1", 9_000).unwrap();
+    let lines = lines_of(&text);
+    assert_eq!(lines[0]["chains"], json!(["project:p1", "app"]));
+    assert!(!text.contains("Wireless survey opened"), "{text}");
+    assert!(!text.contains(&r.b), "{text}");
+    assert!(lines
+        .iter()
+        .any(|l| l["chain"] == "app" && l["withheld"] == true));
+    // Its own are whole, and the file still verifies.
+    assert!(lines
+        .iter()
+        .any(|l| l["chain"] == "project:p1" && l.get("body").is_some()));
+    let (code, said) = run_with(&text, &["--key", &r.fp]);
+    assert_eq!(code, 0, "{said}");
+    assert!(export_project_signed(&r.state, "gone", 9_000).is_err());
+}

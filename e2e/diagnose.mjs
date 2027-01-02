@@ -169,6 +169,8 @@ await page.addInitScript(({ p, rep, inv, done }) => {
       if (cmd === "diagnose_start") for (const p of window.__early ?? []) window.__emit("corelens://diagnose", p);
       if (cmd === "diagnose_start") return Promise.resolve(`d${window.__calls.filter((c) => c.cmd === "diagnose_start").length}`);
       if (cmd === "vault_status") return Promise.resolve(window.__vault ?? { exists: true, unlocked: true, credentials: 1, minimumPassphrase: 12 });
+      if (cmd === "api_certificates_waiting") return Promise.resolve(window.__waiting ?? []);
+      if (cmd === "api_certificate_decide") { window.__waiting = []; return Promise.resolve(null); }
       if (cmd === "diagnose_cancel") return Promise.resolve(true);
       if (cmd === "diagnose_pattern_save") return Promise.resolve([]);
       if (cmd === "diagnose_patterns") return Promise.resolve(window.__patterns);
@@ -334,7 +336,17 @@ check("every device answered, the panel says the report is being worked out", (a
 check("Stop asks Rust to stop that run", (await sent("diagnose_cancel")).at(-1)?.args.runId === "d1");
 
 // ------------------------------------------------- the report
+await page.evaluate(() => { window.__waiting = [{ kind: "ssh", host: "192.0.2.77", port: 22, certificate: { fingerprint: "SHA256:fixture-new", subject: "", issuer: "", validFrom: "", validUntil: "", expired: false } }]; });
 await emit("corelens://diagnose", progress({ kind: "finished", summary: report.summary }));
+await settle(page);
+{
+  const waits = panel.locator('[data-region="api-certificates"]');
+  check("a device met for the first time waits here with its key", /192\.0\.2\.77[\s\S]*SHA256:fixture-new/.test(await waits.innerText().catch(() => "")));
+  await waits.locator('[data-action="api-certificate-approve"]').click();
+  await settle(page);
+  const said = (await sent("api_certificate_decide")).at(-1)?.args;
+  check("and is approved from here", said?.kind === "ssh" && said?.host === "192.0.2.77" && said?.approve === true, JSON.stringify(said));
+}
 await settle(page);
 const rep = panel.locator('[data-region="diagnose-report"]');
 check("when it finishes the report is fetched and shown", (await sent("diagnose_get")).at(-1)?.args.runId === "d1" && (await rep.count()) === 1);

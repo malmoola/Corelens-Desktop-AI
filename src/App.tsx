@@ -19,6 +19,7 @@ import { TopBar } from './components/TopBar';
 import { WhatsNew, offerWhatsNew, type WhatsNewOffer } from './components/WhatsNew';
 import { Welcome } from './components/Welcome';
 import { CrashBanner } from './components/CrashBanner';
+import { EarlierLoginsNotice } from './components/EarlierLoginsNotice';
 import { useViewOnly, ViewOnlyBanner } from './components/LicenceSettings';
 import { LocalNetworkBanner } from './components/LocalNetworkBanner';
 import { ipc, isDesktop } from './lib/ipc';
@@ -309,6 +310,7 @@ export default function App() {
         )}
         {/* A crash report written since the last start, offered once. */}
         <ErrorBoundary what={t('errorBoundary.crashBanner')}><CrashBanner /></ErrorBoundary>
+        <ErrorBoundary what={t('errorBoundary.earlierLogins')}><EarlierLoginsNotice /></ErrorBoundary>
         <ErrorBoundary what={t('errorBoundary.startScreen')}><ProjectScreen /></ErrorBoundary>
         {whatsNew && <ErrorBoundary what={t('errorBoundary.whatsNew')}><WhatsNew offer={whatsNew} onClose={() => setWhatsNew(null)} /></ErrorBoundary>}
         <ErrorBoundary what="The welcome"><Welcome /></ErrorBoundary>
@@ -339,6 +341,7 @@ export default function App() {
         {/* Who else has a kept project open, while they do. */}
         <ErrorBoundary what={t('errorBoundary.sharedNotice')}><SharedNotice /></ErrorBoundary>
         <ErrorBoundary what={t('errorBoundary.crashBanner')}><CrashBanner /></ErrorBoundary>
+        <ErrorBoundary what={t('errorBoundary.earlierLogins')}><EarlierLoginsNotice /></ErrorBoundary>
         {/* After the trial or the licence: look, but change nothing. */}
         <ErrorBoundary what={t('licence.title')}><ViewOnlyBanner /></ErrorBoundary>
         {/* macOS keeping the live checks off the local network. */}

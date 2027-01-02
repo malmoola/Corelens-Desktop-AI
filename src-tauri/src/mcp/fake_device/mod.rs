@@ -1206,7 +1206,7 @@ impl FakeDevice {
         let config = Arc::new(server::Config {
             inactivity_timeout: Some(Duration::from_secs(600)),
             auth_rejection_time: Duration::from_millis(1),
-            keys: vec![key],
+            keys: vec![key.clone()],
             preferred,
             ..Default::default()
         });
@@ -1214,6 +1214,7 @@ impl FakeDevice {
             .await
             .expect("bind");
         let port = listener.local_addr().unwrap().port();
+        crate::mcp::fake_keys::approve(ip, port, &key);
         let running = match kind {
             FakeKind::Junos => junos_running(),
             FakeKind::FortiOs => fortios::running(),

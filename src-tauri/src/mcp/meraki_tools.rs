@@ -135,6 +135,29 @@ impl Mask {
         }
     }
 
+    /// What the device on a port says of itself: an endpoint gives its MAC
+    /// address there under several names, and a phone inside its own.
+    fn neighbour(self, v: &mut Value) {
+        match v {
+            Value::Object(m) => m.values_mut().for_each(|x| self.neighbour(x)),
+            Value::Array(a) => a.iter_mut().for_each(|x| self.neighbour(x)),
+            Value::String(s) => {
+                let phone = s
+                    .get(..3)
+                    .filter(|p| p.eq_ignore_ascii_case("SEP"))
+                    .and_then(|_| s.get(3..15));
+                if corelens_meraki::troubleshoot::normal_mac(s).is_some() {
+                    *s = self.mac(s);
+                } else if let Some(m) =
+                    phone.filter(|m| corelens_meraki::troubleshoot::normal_mac(m).is_some())
+                {
+                    *s = format!("SEP {}", self.mac(m));
+                }
+            }
+            _ => {}
+        }
+    }
+
     /// Walks an answer and masks every field that names a person or a
     /// client; user names go altogether.
     pub(crate) fn value(self, v: &mut Value) {
@@ -161,6 +184,9 @@ impl Mask {
                             *s = self.name(s);
                         }
                     } else {
+                        if matches!(key, "lldp" | "cdp") {
+                            self.neighbour(x);
+                        }
                         self.value(x);
                     }
                 }
@@ -906,7 +932,8 @@ async fn live(host: &Host<'_>, project: &str, args: &Value) -> Raw {
     }
     let asked_by = match &host.source {
         Source::Chat { provider, model } => format!("{provider} {model}").trim().to_string(),
-        Source::Mcp { client } => client.clone().unwrap_or_default(),
+        // The name is the client's own word, so what it is comes with it.
+        Source::Mcp { .. } => host.source.describe(),
         _ => String::new(),
     };
     let id = format!("mlive-{}", uuid::Uuid::new_v4().simple());
@@ -1042,6 +1069,28 @@ pub fn meraki_live_decide(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_endpoints_address_in_its_neighbour_text_is_masked() {
+        let given = json!({
+            "lldp": { "systemName": "EXAMPLE-SW", "chassisId": "00:11:22:33:44:55" },
+            "cdp": { "deviceId": "SEP001122334455", "portId": "Port 1" }
+        });
+        let mut v = given.clone();
+        Mask { on: true }.value(&mut v);
+        let out = v.to_string();
+        assert!(
+            !out.contains("33:44:55") && !out.contains("334455"),
+            "{out}"
+        );
+        assert!(
+            out.contains("EXAMPLE-SW") && out.contains("Port 1"),
+            "{out}"
+        );
+        let mut v = given.clone();
+        Mask { on: false }.value(&mut v);
+        assert_eq!(v, given);
+    }
 
     fn proposal(project: &str) -> LiveProposal {
         LiveProposal {

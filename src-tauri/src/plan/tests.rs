@@ -396,6 +396,7 @@ async fn a_device_away_after_a_change_is_waited_for() {
         let free = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         free.local_addr().unwrap().port()
     };
+    mcp::fake_keys::also_on(port, d.dev.port);
     let quiet = |_: &Activity| {};
     let silent = |_: &mcp::changes::Change| {};
     let host = Host {

@@ -55,6 +55,8 @@ pub struct ApiOutcome {
 /// The shared client: a reqwest client over rustls with the pin verifier.
 pub struct ApiClient {
     pub host: String,
+    /// What comes before every path on this host; empty for most.
+    base: &'static str,
     pub client: reqwest::Client,
     pub pin: std::sync::Arc<CertPin>,
 }
@@ -81,13 +83,21 @@ impl ApiClient {
             .map_err(|e| ApiError::Transport(e.to_string()))?;
         Ok(ApiClient {
             host: host.to_string(),
+            base: "",
             client,
             pin,
         })
     }
 
+    /// The same client for an API served under `base` on its host, as the
+    /// cloud-delivered FMC's is.
+    pub fn under(mut self, base: &'static str) -> ApiClient {
+        self.base = base;
+        self
+    }
+
     pub fn url(&self, path: &str) -> String {
-        format!("https://{}{}", self.host, path)
+        format!("https://{}{}{}", self.host, self.base, path)
     }
 
     /// The certificate fingerprint seen on this connection, once anything was sent.

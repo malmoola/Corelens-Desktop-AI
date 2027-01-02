@@ -87,10 +87,11 @@ pub fn management_path(running: &str, address: &str) -> ManagementPath {
         if lower.starts_with("line vty") {
             for c in &node.children {
                 let w: Vec<&str> = c.text.split_whitespace().collect();
-                if w.first() == Some(&"access-class") {
-                    if let Some(acl) = w.get(1) {
-                        path.vty_acls.push(acl.to_string());
-                    }
+                // `access-class NAME in`, and `ipv6 access-class NAME in`.
+                if let ["access-class", acl, ..] | ["ip" | "ipv6", "access-class", acl, ..] =
+                    w.as_slice()
+                {
+                    path.vty_acls.push(acl.to_string());
                 }
             }
         }
@@ -101,10 +102,15 @@ pub fn management_path(running: &str, address: &str) -> ManagementPath {
 /// Whether a line names `address`: as a word of its own, or with its
 /// prefix length (`192.0.2.10/24`), as NX-OS and EOS write it.
 fn names_address(line: &str, address: &str) -> bool {
+    // One address has several spellings in IPv6 (`2001:DB8::1`).
+    let ip = address.parse::<std::net::IpAddr>().ok();
+    let same = |w: &str| {
+        w == address || ip.is_some_and(|ip| w.parse::<std::net::IpAddr>().is_ok_and(|w| w == ip))
+    };
     line.split_whitespace().any(|w| {
-        w == address
+        same(w)
             || w.split_once('/').is_some_and(|(a, len)| {
-                a == address && !len.is_empty() && len.chars().all(|c| c.is_ascii_digit())
+                same(a) && !len.is_empty() && len.chars().all(|c| c.is_ascii_digit())
             })
     })
 }
@@ -802,7 +808,11 @@ fn is_low(line: &str) -> bool {
         "banner",
     ]
     .iter()
-    .any(|p| bare.starts_with(p) || bare.contains(&format!(" {p}")))
+    .any(|p| {
+        // Further in only where the line sets a value at a path: elsewhere
+        // the word can be a name, or text the proposer chose.
+        bare.starts_with(p) || (bare.starts_with("set ") && bare.contains(&format!(" {p}")))
+    })
 }
 
 /// Lines that can stop traffic.
@@ -817,6 +827,13 @@ fn is_high(line: &str) -> bool {
             "ipv6 route",
             "access-list",
             "ip access-list",
+            "ipv6 access-list",
+            "mac access-list",
+            "ip access-group",
+            "mac access-group",
+            "ipv6 traffic-filter",
+            "ip verify",
+            "crypto map",
             "spanning-tree",
             "channel-group",
             "switchport mode",
@@ -987,6 +1004,21 @@ pub fn assess(platform: Platform, commands: &[String], path: &ManagementPath) ->
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_label_word_inside_a_line_lowers_nothing() {
+        assert!(!is_low("run something name x") && !is_low("crypto map a description b"));
+        assert!(is_low("description x") && is_low("no description"));
+        assert!(is_low("set interfaces ge-0/0/1 description x"));
+        for l in [
+            "no ip access-group IN in",
+            "ipv6 access-list X",
+            "no mac access-list extended X",
+            "crypto map M 10 ipsec-isakmp",
+        ] {
+            assert!(is_high(l), "{l}");
+        }
+    }
+
     const RUNNING: &str = "hostname SW1\ninterface GigabitEthernet1/0/1\n switchport mode trunk\n switchport trunk allowed vlan 10,20,30-40\ninterface GigabitEthernet1/0/24\n description spare\ninterface Vlan10\n ip address 192.0.2.10 255.255.255.0\nip access-list standard MGMT\n permit 192.0.2.0 0.0.0.255\nline vty 0 4\n access-class MGMT in\n transport input ssh\n";
 
     fn path() -> ManagementPath {
@@ -1021,6 +1053,14 @@ mod tests {
                 "{line}: {reasons:?}"
             );
         }
+    }
+
+    #[test]
+    fn the_management_path_is_found_by_an_ipv6_address_and_its_access_list() {
+        let running = "interface Vlan10\n ipv6 address 2001:DB8:0:0::10/64\nline vty 0 4\n ipv6 access-class MGMT6 in\n";
+        let p = management_path(running, "2001:db8::10");
+        assert_eq!(p.interfaces, ["Vlan10"]);
+        assert_eq!(p.vty_acls, ["MGMT6"]);
     }
 
     #[test]

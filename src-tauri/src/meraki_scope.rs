@@ -905,16 +905,23 @@ fn named_ids(v: &Value, networks: &mut Vec<String>, organizations: &mut Vec<Stri
     match v {
         Value::Object(m) => {
             for (k, x) in m {
-                let into = match k.as_str() {
-                    "networkId" | "networkIds" => Some(&mut *networks),
-                    "organizationId" | "organizationIds" => Some(&mut *organizations),
+                let name = k.to_ascii_lowercase();
+                let ends = |w: &str| name.ends_with(w) || name.ends_with(&format!("{w}s"));
+                let into = if ends("networkid") || name == "hubid" {
+                    Some(&mut *networks)
+                } else if ends("organizationid") {
+                    Some(&mut *organizations)
+                } else {
+                    None
+                };
+                let id = |v: &Value| match v {
+                    Value::String(s) => Some(s.clone()),
+                    Value::Number(n) => Some(n.to_string()),
                     _ => None,
                 };
                 match (into, x) {
-                    (Some(into), Value::String(s)) => into.push(s.clone()),
-                    (Some(into), Value::Array(a)) => {
-                        into.extend(a.iter().filter_map(Value::as_str).map(str::to_string))
-                    }
+                    (Some(into), Value::String(_) | Value::Number(_)) => into.extend(id(x)),
+                    (Some(into), Value::Array(a)) => into.extend(a.iter().filter_map(id)),
                     _ => named_ids(x, networks, organizations),
                 }
             }
@@ -1178,6 +1185,27 @@ pub async fn meraki_scope_networks(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A network or an organization is found under every name a request
+    /// gives it, a number as well as text.
+    #[test]
+    fn a_network_named_under_another_key_is_still_found() {
+        let (mut n, mut o) = (Vec::new(), Vec::new());
+        named_ids(
+            &serde_json::json!({
+                "sourceNetworkId": "N_1",
+                "targetNetworkIds": ["N_2"],
+                "hubs": [{ "hubId": "N_3" }],
+                "targetOrganizationId": 42,
+                "name": "N_9"
+            }),
+            &mut n,
+            &mut o,
+        );
+        n.sort();
+        assert_eq!(n, ["N_1", "N_2", "N_3"]);
+        assert_eq!(o, ["42"]);
+    }
 
     /// A Dashboard answered from tables, counting what it was asked.
     #[derive(Default)]

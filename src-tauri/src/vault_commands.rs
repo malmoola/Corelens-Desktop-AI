@@ -189,6 +189,8 @@ pub struct CredentialSummary {
     /// Kept for every project of the open project's workspace rather than
     /// for this project alone.
     pub for_workspace: bool,
+    /// Offered only where it was chosen: see [`only_where_chosen`].
+    pub only_where_chosen: bool,
 }
 
 #[tauri::command(async)]
@@ -402,6 +404,9 @@ fn save(state: &AppState, open: Option<String>, credential: SaveCredential) -> C
         workspace_key: sealed_by,
     };
     db::save_credential_of(&tx, &owner, &stored, now_ms()).map_err(db_err)?;
+    if was.is_none() {
+        offer_new_only_where_chosen(&tx, &stored).map_err(db_err)?;
+    }
     if let Some(was) = was.filter(|w| *w != owner) {
         db::delete_credential_of(&tx, &was, &id).map_err(db_err)?;
     }
@@ -439,6 +444,7 @@ fn list(state: &AppState, open: Option<String>) -> CmdResult<Vec<CredentialSumma
     };
     let conn = state.db.lock().map_err(db_err)?;
     let rows = db::list_credentials(&conn, &project).map_err(db_err)?;
+    let chosen = only_where_chosen(&conn).map_err(db_err)?;
     let mut out = Vec::with_capacity(rows.len());
     for (id, label, kind, username, detail, for_workspace) in rows {
         // Only to report whether one exists — the value is not read.
@@ -447,6 +453,7 @@ fn list(state: &AppState, open: Option<String>) -> CmdResult<Vec<CredentialSumma
             .map(|c| c.extra.is_some())
             .unwrap_or(false);
         out.push(CredentialSummary {
+            only_where_chosen: chosen.contains(&id),
             id,
             label,
             kind,
@@ -457,6 +464,125 @@ fn list(state: &AppState, open: Option<String>) -> CmdResult<Vec<CredentialSumma
         });
     }
     Ok(out)
+}
+
+/// The logins the person said are never tried in turn: each goes only to the
+/// devices it was chosen for, by hand or by a saved-login rule. With none
+/// marked, every login of a project is tried on a device that has none of
+/// its own, which is what a login of more than the one device should not be.
+fn only_where_chosen(
+    conn: &rusqlite::Connection,
+) -> rusqlite::Result<std::collections::BTreeSet<String>> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS credentials_only_where_chosen (id TEXT PRIMARY KEY);",
+    )?;
+    let mut stmt = conn.prepare("SELECT id FROM credentials_only_where_chosen")?;
+    let rows = stmt.query_map([], |r| r.get(0))?;
+    rows.collect()
+}
+
+/// A login new to this computer, typed or imported, is offered only where
+/// it is chosen until the person says otherwise.
+fn offer_new_only_where_chosen(
+    conn: &rusqlite::Connection,
+    login: &db::StoredCredential,
+) -> rusqlite::Result<()> {
+    if login.kind == "ssh" {
+        only_where_chosen(conn)?;
+        conn.execute(
+            "INSERT OR IGNORE INTO credentials_only_where_chosen (id) VALUES (?1)",
+            [&login.id],
+        )?;
+    }
+    Ok(())
+}
+
+/// The setting that says the notice about earlier logins has been answered.
+const EARLIER_LOGINS_TOLD: &str = "earlierLoginsTold";
+
+/// How many SSH logins were saved before new ones came to be offered only
+/// where they are chosen, and are still tried in turn: what the notice at
+/// the first start says. None once it was answered, or where there was
+/// nothing to say, so a login unticked later never brings it up.
+#[tauri::command(async)]
+pub fn credentials_tried_in_turn(state: State<'_, AppState>) -> CmdResult<usize> {
+    earlier_logins(&state)
+}
+
+fn earlier_logins(state: &AppState) -> CmdResult<usize> {
+    let conn = state.db.lock().map_err(db_err)?;
+    let told = db::all_settings(&conn)
+        .map_err(db_err)?
+        .contains_key(EARLIER_LOGINS_TOLD);
+    if told {
+        return Ok(0);
+    }
+    only_where_chosen(&conn).map_err(db_err)?;
+    let count: i64 = conn
+        .query_row(
+            "SELECT count(DISTINCT id) FROM credentials WHERE kind = 'ssh'
+             AND id NOT IN (SELECT id FROM credentials_only_where_chosen)",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(db_err)?;
+    if count == 0 {
+        db::set_setting(&conn, EARLIER_LOGINS_TOLD, Some("1")).map_err(db_err)?;
+    }
+    Ok(count as usize)
+}
+
+/// The notice answered: `only` marks every saved SSH login of this computer
+/// as one to offer only where it was chosen; otherwise all stay as they are.
+#[tauri::command(async)]
+pub fn credentials_tried_in_turn_settle(state: State<'_, AppState>, only: bool) -> CmdResult<()> {
+    settle_earlier_logins(&state, only)
+}
+
+fn settle_earlier_logins(state: &AppState, only: bool) -> CmdResult<()> {
+    let conn = state.db.lock().map_err(db_err)?;
+    only_where_chosen(&conn).map_err(db_err)?;
+    if only {
+        conn.execute(
+            "INSERT OR IGNORE INTO credentials_only_where_chosen (id)
+             SELECT DISTINCT id FROM credentials WHERE kind = 'ssh'",
+            [],
+        )
+        .map_err(db_err)?;
+    }
+    db::set_setting(&conn, EARLIER_LOGINS_TOLD, Some("1")).map_err(db_err)
+}
+
+/// Marks a login as one to offer only where it was chosen, or as one to try
+/// in turn again.
+#[tauri::command(async)]
+pub fn credential_only_where_chosen(
+    state: State<'_, AppState>,
+    id: String,
+    only: bool,
+) -> CmdResult<()> {
+    mark_only_where_chosen(&state, crate::commands::open_project(&state), &id, only)
+}
+
+fn mark_only_where_chosen(
+    state: &AppState,
+    open: Option<String>,
+    id: &str,
+    only: bool,
+) -> CmdResult<()> {
+    let conn = state.db.lock().map_err(db_err)?;
+    db::may_use_credential(&conn, open.as_deref(), id)?;
+    only_where_chosen(&conn).map_err(db_err)?;
+    conn.execute(
+        if only {
+            "INSERT OR IGNORE INTO credentials_only_where_chosen (id) VALUES (?1)"
+        } else {
+            "DELETE FROM credentials_only_where_chosen WHERE id = ?1"
+        },
+        [id],
+    )
+    .map_err(db_err)?;
+    Ok(())
 }
 
 /// How many logins are kept for every project of a workspace: a number and
@@ -486,6 +612,10 @@ fn delete(state: &AppState, open: Option<String>, id: &str) -> CmdResult<()> {
     let conn = state.db.lock().map_err(db_err)?;
     let owner = db::may_use_credential(&conn, open.as_deref(), id)?;
     db::delete_credential_of(&conn, &owner, id).map_err(db_err)?;
+    let _ = conn.execute(
+        "DELETE FROM credentials_only_where_chosen WHERE id = ?1",
+        [id],
+    );
     // No host is remembered as accepting a login that is gone.
     db::forget_accepted_logins_of(&conn, &owner, id).map_err(db_err)?;
     Ok(())
@@ -711,6 +841,7 @@ fn import_into(
     let conn = state.db.lock().map_err(db_err)?;
     for stored in &resealed {
         db::save_credential(&conn, &project, stored, now_ms()).map_err(db_err)?;
+        offer_new_only_where_chosen(&conn, stored).map_err(db_err)?;
     }
     Ok(ImportedVault {
         count: resealed.len(),
@@ -1152,6 +1283,7 @@ fn import_workspace(
             workspace_key: sealed_by.clone(),
         };
         db::save_credential_of(&tx, &owner, &stored, now_ms()).map_err(db_err)?;
+        offer_new_only_where_chosen(&tx, &stored).map_err(db_err)?;
         if !login.id.trim().is_empty() {
             got.ids.insert(login.id.clone(), id);
         }
@@ -1586,6 +1718,15 @@ fn export_use(
 /// The login the run starts with is never repeated, and with no project open
 /// nothing is added.
 pub fn project_login_order(state: &AppState, sent: &[String], first: Option<&str>) -> Vec<String> {
+    // Unreadable, no login is offered in turn: one of them may be marked.
+    let Some(chosen_only) = state
+        .db
+        .lock()
+        .ok()
+        .and_then(|conn| only_where_chosen(&conn).ok())
+    else {
+        return Vec::new();
+    };
     let kept: Vec<String> = match crate::commands::open_project(state) {
         Some(p) => match state.db.lock() {
             Ok(conn) => db::list_credentials(&conn, &p)
@@ -1604,7 +1745,19 @@ pub fn project_login_order(state: &AppState, sent: &[String], first: Option<&str
         },
         None => Vec::new(),
     };
-    login_order(sent, &kept, first)
+    let mut order = login_order(sent, &kept, first);
+    order.retain(|id| !chosen_only.contains(id));
+    order
+}
+
+/// Whether the login may go to a device nobody chose it for.
+pub fn tried_in_turn(state: &AppState, id: &str) -> bool {
+    state
+        .db
+        .lock()
+        .ok()
+        .and_then(|conn| only_where_chosen(&conn).ok())
+        .is_some_and(|chosen| !chosen.contains(id))
 }
 
 /// The SSH logins a project keeps, opened for a run to try after its first,
@@ -1711,6 +1864,22 @@ impl LoginChain {
     }
 }
 
+/// The login the device at `host` and `port` accepted last time, where the
+/// project still has it. A device that took a login once is one it was for,
+/// so this holds for a login offered only where it is chosen too.
+pub fn login_accepted_at(
+    state: &AppState,
+    project: &str,
+    (host, port): (&str, u16),
+) -> Option<String> {
+    let id = AcceptedLogins::load(state, project).of(host, &[port], None)?;
+    let conn = state.db.lock().ok()?;
+    let kept = db::list_credentials(&conn, project).ok()?;
+    kept.iter()
+        .any(|(k, _, kind, ..)| *k == id && kind == "ssh")
+        .then_some(id)
+}
+
 /// `ssh_login_chain` for the device at `host` and `port`, with the login it accepted
 /// last time, in any job, ahead of the project's others. `picked`: `first`
 /// is the device's own login or one a person chose for this job, and stays
@@ -1731,6 +1900,13 @@ pub fn ssh_login_chain_for(
         .map(str::to_string)
         .or_else(|| crate::commands::open_project(state))
         .unwrap_or_default();
+    if let Some(id) = login_accepted_at(state, &project, (host, port)) {
+        if !logins.iter().any(|(l, _)| *l == id) {
+            if let Ok(c) = ssh_credentials(state, &id) {
+                logins.push((id, c));
+            }
+        }
+    }
     let memory = AcceptedLogins::load(state, &project);
     let kept = usize::from(picked);
     let remembered_at = memory.of(host, &[port], None).and_then(|last| {
@@ -2270,6 +2446,107 @@ mod kept_login_tests {
             offered(Some("cred-1"), false).unwrap(),
             (vec!["cred-2".to_string()], None)
         );
+    }
+
+    /// A login marked as only for where it is chosen is not offered in turn,
+    /// by a discovery or any other job, even where the page names it; chosen
+    /// for the run it still leads it, and unmarked it is as before.
+    #[test]
+    fn a_login_for_chosen_devices_only_is_never_tried_in_turn() {
+        let state = crate::mcp::roundtrip::app_state_as("unused", true);
+        let open = Some("p1".to_string());
+        *state.open_project.lock().unwrap() = open.clone();
+        {
+            let conn = state.db.lock().unwrap();
+            let mut login = crate::db::credential(&conn, "p1", "cred-1")
+                .unwrap()
+                .unwrap();
+            login.id = "cred-2".into();
+            crate::db::save_credential(&conn, "p1", &login, 1).unwrap();
+        }
+        let sent = ["cred-2".to_string()];
+        let order = || super::project_login_order(&state, &sent, None);
+        let mark = |id: &str, only| super::mark_only_where_chosen(&state, open.clone(), id, only);
+        assert_eq!(order(), ["cred-2", "cred-1"]);
+
+        mark("cred-2", true).unwrap();
+        assert_eq!(order(), ["cred-1"]);
+        let chain = |first| {
+            super::ssh_login_chain(&state, first)
+                .unwrap()
+                .into_iter()
+                .map(|(id, _)| id)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(chain("cred-1"), ["cred-1"]);
+        assert_eq!(chain("cred-2"), ["cred-2", "cred-1"]);
+        assert!(super::list(&state, open.clone())
+            .unwrap()
+            .iter()
+            .all(|l| l.only_where_chosen == (l.id == "cred-2")));
+
+        // A device that accepted it is one it is for.
+        let at = |port| {
+            super::ssh_login_chain_for(&state, None, "cred-1", false, ("192.0.2.1", port))
+                .unwrap()
+                .logins
+                .into_iter()
+                .map(|(id, _)| id)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(at(22), ["cred-1"]);
+        crate::db::remember_accepted_login(
+            &state.db.lock().unwrap(),
+            "p1",
+            "192.0.2.1",
+            "cred-2",
+            1,
+        )
+        .unwrap();
+        assert_eq!(at(22), ["cred-2", "cred-1"]);
+        assert_eq!(at(2222), ["cred-1"], "another device of that address");
+
+        mark("cred-2", false).unwrap();
+        assert_eq!(order(), ["cred-2", "cred-1"]);
+        assert!(mark("gone", true).is_err(), "another's, or none");
+    }
+
+    /// A login saved from now on goes only where it is chosen; those saved
+    /// before stay as they were and are told of once, with the choice to
+    /// change them all.
+    #[test]
+    fn a_new_login_goes_only_where_chosen_and_the_earlier_ones_are_asked_about_once() {
+        let state = crate::mcp::roundtrip::app_state_as("unused", true);
+        let open = Some("p1".to_string());
+        *state.open_project.lock().unwrap() = open.clone();
+        let order = || super::project_login_order(&state, &[], None);
+        assert_eq!(super::earlier_logins(&state), Ok(1));
+        let save = |kind: &str| {
+            let login = serde_json::json!({ "label": "New", "kind": kind, "username": "u", "secret": "not-a-real-one" });
+            super::save(&state, open.clone(), serde_json::from_value(login).unwrap()).unwrap()
+        };
+        let new = save("ssh");
+        save("snmpv2c");
+        let ticked = || {
+            let all = super::list(&state, open.clone()).unwrap();
+            let on = all.into_iter().filter(|l| l.only_where_chosen);
+            on.map(|l| l.id).collect::<Vec<_>>()
+        };
+        assert_eq!(ticked(), std::slice::from_ref(&new));
+        assert_eq!(order(), ["cred-1"]);
+        assert_eq!(super::earlier_logins(&state), Ok(1), "the new one is none");
+
+        // Unticked by the person and saved again, it stays unticked.
+        super::mark_only_where_chosen(&state, open.clone(), &new, false).unwrap();
+        let again = serde_json::json!({ "id": new, "label": "New", "kind": "ssh", "username": "v", "secret": "not-a-real-one" });
+        super::save(&state, open.clone(), serde_json::from_value(again).unwrap()).unwrap();
+        assert!(ticked().is_empty());
+
+        super::settle_earlier_logins(&state, true).unwrap();
+        assert!(order().is_empty());
+        assert_eq!(super::earlier_logins(&state), Ok(0));
+        super::mark_only_where_chosen(&state, open.clone(), "cred-1", false).unwrap();
+        assert_eq!(super::earlier_logins(&state), Ok(0), "asked once");
     }
 
     /// Both engines take the kept logins from here, and open those of the
@@ -3021,6 +3298,7 @@ mod tests {
             "save_credential",
             "list_credentials",
             "delete_credential",
+            "credential_only_where_chosen",
             "export_vault",
             "import_vault",
             "export_workspace_vault",
@@ -3037,6 +3315,13 @@ mod tests {
                 body.contains("open_project("),
                 "{name} does not ask which project is open"
             );
+        }
+        // The notice about earlier logins is the computer's, not a
+        // project's: it gives a number, and only ever narrows where they go.
+        let notice = &code[code.find("fn earlier_logins(").unwrap()..];
+        let notice = &notice[..notice.find("/// Marks a login as one").unwrap()];
+        for named in ["label", "username", "secret", "DELETE"] {
+            assert!(!notice.contains(named), "the notice reads {named}");
         }
         assert!(
             !code.contains("fn assign_credential"),

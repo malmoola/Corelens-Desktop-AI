@@ -1670,7 +1670,7 @@ pub async fn run(
             host.source.kind()
         ),
     );
-    let store_keys = crate::discovery::load_host_keys(state)?;
+    let store_keys = crate::mcp::approved_host_keys(state)?;
     // How each device is reached: its login, a manager, SNMP.
     let (reach, kinds) = {
         let conn = state.db.lock().map_err(db_err)?;

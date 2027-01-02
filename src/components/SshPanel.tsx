@@ -5,7 +5,7 @@ import { Terminal } from '@xterm/xterm';
 import '@xterm/xterm/css/xterm.css';
 
 import { dockOwnerWindow } from '../lib/dockWindow';
-import { ApiCertificates } from './ApiCertificates';
+import { ApiCertificates, WINDOWS_ONLY } from './ApiCertificates';
 import { t } from '../i18n';
 import { Colouriser } from '../lib/colourise';
 import { CONSOLE_SPEEDS, portOption } from '../lib/consolePort';
@@ -236,7 +236,7 @@ export function SshPanel({ kind = 'ssh' }: { kind?: 'ssh' | 'console' }) {
   }, [connectRequest, kind]);
   // A Windows server met for the first time is approved where it was asked for.
   const said = useStore((s) => s.statusMessage);
-  const approvals = kind === 'ssh' ? <ApiCertificates only="windows" watch={said} /> : null;
+  const approvals = kind === 'ssh' ? <ApiCertificates only={WINDOWS_ONLY} watch={said} /> : null;
   const connectForm = isDesktop && kind === 'ssh' ? <SshConnect onDone={() => setConnectOpen(false)} /> : null;
 
   // The console: the ports last listed, and one picked by hand ('' is

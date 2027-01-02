@@ -613,6 +613,9 @@ fn prepare(
                 .into_iter()
                 .find(|id| crate::vault_commands::credential_exists(state, id))
         })
+        .or_else(|| {
+            crate::vault_commands::login_accepted_at(state, project_id, (&address, port))
+        })
         .ok_or_else(|| {
             let other = state
                 .db
@@ -623,7 +626,7 @@ fn prepare(
                 .map(|r| format!(" run_diagnostic reads it without one, through {}.", r.line()))
                 .unwrap_or_default();
             format!(
-                "No login is saved for {} or for the project, so Corelens cannot log in to it.{other}",
+                "No login is saved for {}, and none of the project's may be tried on it (Settings > Credentials, Only where chosen), so Corelens cannot log in to it. The engineer chooses its login in the inspector.{other}",
                 device.label()
             )
         })?;
@@ -650,34 +653,91 @@ fn moved_port(device: &str, address: &str, now: u16, then: u16) -> String {
     format!("{device} ({address}) is logged in to on port {now} in the project now, not on port {then}, so Corelens did not dial it. If port {then} is still this device's, set it as its SSH port in the inspector, on the Identity tab")
 }
 
-/// A session Corelens started for an assistant that met a device for the
-/// first time: the key it showed is remembered as its own from now on, so
-/// the ledger keeps it and the answer says so, with the fingerprint to
-/// check. Empty where no key was new.
-pub(crate) fn first_contact(
-    state: &AppState,
-    project_id: &str,
-    actor: &str,
-    store: &Arc<std::sync::Mutex<corelens_discover::hostkeys::HostKeyStore>>,
-) -> String {
-    let seen = store
+/// The host keys a read, a diagnosis or a proposal is held to, whoever
+/// started it: it signs in only where the key is kept already. Its devices
+/// come from the drawing or from an assistant, so an address in it may be
+/// any machine, and a login sent to one that only looks like the device is
+/// a login given away. A key not kept waits for the person.
+pub(crate) fn approved_host_keys(state: &AppState) -> Result<HostKeys, String> {
+    let store = crate::discovery::load_host_keys(state)?;
+    {
+        let mut s = store
+            .lock()
+            .map_err(|_| "the remembered host keys could not be read".to_string())?;
+        s.only_approved();
+        #[cfg(test)]
+        fake_keys::add_to(&mut s);
+    }
+    Ok(store)
+}
+
+type HostKeys = Arc<std::sync::Mutex<corelens_discover::hostkeys::HostKeyStore>>;
+
+/// The keys of the fake devices of a test, which stand for devices whose
+/// key the person has approved. One a test means to be met for the first
+/// time is taken out with `forget`.
+#[cfg(test)]
+pub(crate) mod fake_keys {
+    use std::collections::BTreeMap;
+    use std::sync::Mutex;
+
+    static KEYS: Mutex<BTreeMap<(String, u16), String>> = Mutex::new(BTreeMap::new());
+
+    pub(crate) fn approve(address: &str, port: u16, key: &russh::keys::PrivateKey) {
+        let shown = key
+            .public_key()
+            .fingerprint(russh::keys::HashAlg::Sha256)
+            .to_string();
+        KEYS.lock()
+            .unwrap()
+            .insert((address.to_string(), port), shown);
+    }
+
+    pub(crate) fn approve_all(sim: &corelens_sim::Simulator) {
+        for (at, key) in sim.host_keys() {
+            approve(&at.ip().to_string(), at.port(), &key);
+        }
+    }
+
+    pub(crate) fn forget(address: &str, port: u16) -> String {
+        KEYS.lock()
+            .unwrap()
+            .remove(&(address.to_string(), port))
+            .expect("the fake device's key")
+    }
+
+    /// What answers on `port` is the fake device on `of`, through a relay.
+    pub(crate) fn also_on(port: u16, of: u16) {
+        let mut keys = KEYS.lock().unwrap();
+        let key = keys[&("127.0.0.1".to_string(), of)].clone();
+        keys.insert(("127.0.0.1".to_string(), port), key);
+    }
+
+    pub(super) fn add_to(store: &mut corelens_discover::hostkeys::HostKeyStore) {
+        for ((address, port), key) in KEYS.lock().unwrap().iter() {
+            store.vouch(address, *port, key);
+        }
+    }
+}
+
+/// The keys the session refused because nobody has approved them: each waits
+/// in the window for the person, and the ledger says so.
+pub(crate) fn first_contact(state: &AppState, project_id: &str, actor: &str, store: &HostKeys) {
+    let refused = store
         .lock()
-        .map(|mut s| s.take_newly_seen())
+        .map(|mut s| s.take_unapproved())
         .unwrap_or_default();
-    let mut said = String::new();
-    for (at, port, fingerprint) in seen {
-        let place = crate::device_port::place(&at, port);
+    for (at, port, fingerprint) in refused {
+        crate::api_certificates::wait_for_device(state, project_id, &at, port, &fingerprint);
         ledger::note_logged(
             state,
             &vault_secrets(state),
             Some(project_id),
-            "host_key.first_seen",
+            "host_key.waiting",
             actor,
-            json!({ "address": place, "fingerprint": fingerprint }),
+            json!({ "address": crate::device_port::place(&at, port), "fingerprint": fingerprint }),
         );
-        said.push_str(&format!("\n\n[Corelens: this was the first SSH connection to {place} in this project. Its host key {fingerprint} is remembered from now on. Tell the engineer, so they can compare it with the device's own.]"));
     }
-    said
 }
 
 pub(crate) async fn run_show(host: &Host<'_>, project_id: &str, arguments: &Value) -> Raw {
@@ -745,7 +805,7 @@ pub(crate) async fn run_show(host: &Host<'_>, project_id: &str, arguments: &Valu
     // With its port where that is not SSH's own: two boxes can answer on
     // one address, and the record says which of them was read.
     raw.address = crate::device_port::place(&address, port);
-    let store = match crate::discovery::load_host_keys(state) {
+    let store = match approved_host_keys(state) {
         Ok(s) => s,
         Err(e) => {
             raw.result = Err(e);
@@ -781,11 +841,8 @@ pub(crate) async fn run_show(host: &Host<'_>, project_id: &str, arguments: &Valu
     )
     .await;
     crate::discovery::persist_host_keys_to(state, &store);
-    let new_key = first_contact(state, project_id, &host.source.describe(), &store);
-    raw.result = match ran {
-        Ok(r) => Ok(r.text + &new_key),
-        Err(e) => Err(e + &new_key),
-    };
+    first_contact(state, project_id, &host.source.describe(), &store);
+    raw.result = ran.map(|r| r.text);
     raw
 }
 
@@ -1150,11 +1207,20 @@ pub(crate) fn refuse_diagnose_only(host: &Host<'_>, tool: &str) -> Outcome {
     Outcome::error(text)
 }
 
+/// The most bytes of arguments one call may have.
+const MOST_ARGUMENTS: usize = 512 * 1024;
+
 /// [`execute_traced`] against `scope`, taken when the call arrived, rather
 /// than whatever is open by the time it is read.
 /// Why a call is refused for the length of a name or a question in it:
 /// neither is ever long, and a long one is a list of guesses.
 fn too_long(arguments: &Value) -> Option<String> {
+    if arguments.to_string().len() > MOST_ARGUMENTS {
+        return Some(format!(
+            "The arguments are longer than the {} KB a call may have: split them over several calls.",
+            MOST_ARGUMENTS / 1024
+        ));
+    }
     [("target", 300), ("query", 300), ("command", 4000)]
         .into_iter()
         .find(|(k, most)| {
@@ -1339,6 +1405,9 @@ pub(crate) async fn execute_in(
         Some(p) if tool == "propose_config_change" => changes::propose(host, p, &arguments).await,
         Some(p) if tool == "propose_save_config" => changes::propose_save(host, p, &arguments).await,
         Some(p) if tool == "propose_device_command" => changes::propose_command(host, p, &arguments).await,
+        // What it keeps is sent with the chat's every question: the chat
+        // and a plan write it, never an assistant over the bridge.
+        Some(_) if tool == crate::ai::job::TOOL && needs_investigation(&host.source) => Raw { result: Err("update_job_state keeps the state of a job in the window's own chat. Keep your own job's state yourself.".into()), device: String::new(), address: String::new(), command: String::new() },
         Some(p) if tool == crate::ai::job::TOOL => Raw { result: crate::ai::job::update(state, p, &arguments), device: String::new(), address: String::new(), command: String::new() },
         Some(p) if crate::plan::TOOLS.contains(&tool) => Box::pin(crate::plan::tool(host, p, tool, &arguments)).await,
         Some(p) if tool == "propose_api_change" => changes::api::tool(host, p, &arguments).await,
@@ -1449,9 +1518,9 @@ pub(crate) async fn execute_in(
             &secrets,
         )
         .unwrap_or_else(|_| "{withheld}".into()),
-        device: raw.device.clone(),
-        address: raw.address,
-        command: raw.command,
+        device: gated_or_withheld(&raw.device, &secrets),
+        address: gated_or_withheld(&raw.address, &secrets),
+        command: gated_or_withheld(&raw.command, &secrets),
         outcome: kind.into(),
         result: outcome.text.clone(),
         bytes: outcome.text.len() as i64,
@@ -1472,12 +1541,12 @@ pub(crate) async fn execute_in(
         "tool.call",
         &host.source.describe(),
         json!({
-            "tool": tool,
+            "tool": redact::cut(tool, 200),
             "source": host.source.kind(),
             "outcome": kind,
-            "device": entry.device,
-            "address": entry.address,
-            "command": entry.command,
+            "device": redact::cut(&entry.device, 1_000),
+            "address": redact::cut(&entry.address, 1_000),
+            "command": redact::cut(&entry.command, 16_000),
             "arguments": ledger::digest(&entry.arguments),
             "result": ledger::digest(&entry.result),
             "durationMs": entry.duration_ms,
@@ -2447,7 +2516,10 @@ pub fn mcp_change_record(state: State<'_, AppState>) -> CmdResult<String> {
         .map_err(db_err)?
         .map(|p| p.meta.name)
         .unwrap_or_default();
-    let entries = audit::list(&conn, Some(&project), 100_000).map_err(db_err)?;
+    let mut entries = audit::list(&conn, Some(&project), 100_000).map_err(db_err)?;
+    // The secrets are read from the same database.
+    drop(conn);
+    clean_entries(&state, &mut entries);
     Ok(audit::change_record(&name, &entries))
 }
 
@@ -2471,17 +2543,22 @@ fn activity_export(state: &AppState, format: &str) -> CmdResult<String> {
         ));
     }
     let project = open_project(state).ok_or("Open the project whose activity you want first.")?;
-    let secrets = vault_secrets(state);
     let mut entries = {
         let conn = state.db.lock().map_err(db_err)?;
         audit::list(&conn, Some(&project), 100_000).map_err(db_err)?
     };
-    let clean = |text: &mut String| {
-        if !text.is_empty() {
-            *text = redact::gate(text, &secrets).unwrap_or_else(|_| "{withheld}".into());
-        }
-    };
-    for e in &mut entries {
+    clean_entries(state, &mut entries);
+    Ok(if format == "csv" {
+        audit::export_csv(&entries)
+    } else {
+        audit::export_jsonl(&entries)
+    })
+}
+
+/// Every text of `entries` through the gate, with the secrets known now.
+fn clean_entries(state: &AppState, entries: &mut [audit::Entry]) {
+    let secrets = vault_secrets(state);
+    for e in entries {
         for field in [
             &mut e.arguments,
             &mut e.device,
@@ -2489,14 +2566,17 @@ fn activity_export(state: &AppState, format: &str) -> CmdResult<String> {
             &mut e.command,
             &mut e.result,
         ] {
-            clean(field);
+            *field = gated_or_withheld(field, &secrets);
         }
     }
-    Ok(if format == "csv" {
-        audit::export_csv(&entries)
-    } else {
-        audit::export_jsonl(&entries)
-    })
+}
+
+/// `text` through the gate, or the word that it was withheld.
+fn gated_or_withheld(text: &str, secrets: &redact::Secrets) -> String {
+    if text.is_empty() {
+        return String::new();
+    }
+    redact::gate(text, secrets).unwrap_or_else(|_| "{withheld}".into())
 }
 
 /// The chains Settings checks and exports: the open project's, if one is
@@ -2612,8 +2692,13 @@ pub fn audit_export(
     let chains = match (scope.as_deref(), project_id) {
         (Some("app"), _) => vec![ledger::APP_CHAIN.to_string()],
         (Some(other), _) if other != "project" => return Err(format!("The ledger exports a project or the application here, not {other:?}; a workspace has its own export.")),
-        (_, Some(id)) => export_chains_of(&state, &id)?,
-        (_, None) => ledger_chains(&state),
+        (_, id) => match id.or_else(|| open_project(&state)) {
+            Some(id) => {
+                export_chains_of(&state, &id)?;
+                return ledger_bundle::export_project_signed(&state, &id, now_ms());
+            }
+            None => ledger_chains(&state),
+        },
     };
     ledger_file::export_signed(&state, &chains, now_ms())
 }

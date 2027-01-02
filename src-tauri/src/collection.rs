@@ -7385,6 +7385,8 @@ mod tests {
     async fn collected_campus() -> (corelens_sim::Network, AppState, corelens_sim::Simulator) {
         let net = crate::diagnose::score::network("campus");
         let sim = corelens_sim::Simulator::start(&net, None, 0).await.unwrap();
+        // Collected before, so their keys are the project's.
+        crate::mcp::fake_keys::approve_all(&sim);
         let state = crate::mcp::roundtrip::app_state_as("unused", true);
         cdb::open_run(
             &state.db.lock().unwrap(),
@@ -7613,6 +7615,8 @@ mod tests {
         let sim = corelens_sim::Simulator::start(&net, Some(&fault), port)
             .await
             .unwrap();
+        // Collected before, so their keys are the project's.
+        crate::mcp::fake_keys::approve_all(&sim);
         let r = crate::diagnose::score::run_on(
             &state,
             sim.port(),
@@ -7784,6 +7788,8 @@ mod tests {
         // at the end logs in with.
         let net = crate::diagnose::score::network("campus");
         let sim = corelens_sim::Simulator::start(&net, None, 0).await.unwrap();
+        // Collected before, so their keys are the project's.
+        crate::mcp::fake_keys::approve_all(&sim);
         // An unlocked vault holding the login the diagnosis below uses.
         let state = crate::mcp::roundtrip::app_state_as("unused", true);
         cdb::open_run(

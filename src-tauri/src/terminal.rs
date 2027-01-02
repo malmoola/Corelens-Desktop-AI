@@ -2442,7 +2442,9 @@ pub fn excerpt_of(
     // without it.
     let (prompts, rests): (Vec<&str>, Vec<&str>) =
         held.iter().map(|l| split_prompt(&l.text)).unzip();
-    let cleaned = redact::as_config(&rests.join("\n"));
+    // The saved values are taken out with the shapes, from the whole text: a
+    // shape removed first can leave the rest of a value behind.
+    let cleaned = redact::without_secrets(&rests.join("\n"), secrets);
     let cleaned: Vec<&str> = cleaned.split('\n').collect();
     let orphaned = if held.first().is_some_and(|l| l.number > 1) {
         orphaned_lead(&prompts, &rests)

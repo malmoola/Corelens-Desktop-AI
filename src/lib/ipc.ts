@@ -3364,7 +3364,7 @@ export type ManagerConnectionTest = {
 };
 
 /** A device API's certificate that waits for the person's approval. */
-export type WaitingCertificate = { kind: 'api' | 'windows'; host: string; port: number; certificate: ManagerCertificate };
+export type WaitingCertificate = { kind: 'api' | 'windows' | 'ssh'; host: string; port: number; certificate: ManagerCertificate };
 
 export type CredentialSummary = {
   id: string;
@@ -3375,6 +3375,8 @@ export type CredentialSummary = {
   hasSecondSecret: boolean;
   /** Kept for every project of the open project's workspace, not this project alone. */
   forWorkspace?: boolean;
+  /** Offered only to the devices it was chosen for, never tried in turn. */
+  onlyWhereChosen?: boolean;
 };
 
 /* ── Meraki. What the Dashboard answers with, as Rust hands it
@@ -4271,10 +4273,12 @@ export const ipc = {
     return out;
   },
 
-  /** Opens a device attachment (documents only), or its folder. */
-  async openAttachment(path: string, reveal: boolean): Promise<void> {
+  /** Opens a device attachment (documents only), or its folder. A path on
+   *  another computer is not touched without `network`: that computer's
+   *  name comes back, to ask about. Called through `openFile`. */
+  async openAttachment(path: string, reveal: boolean, network: boolean): Promise<string | null> {
     if (!isDesktop) throw new BackendUnavailable('Opening a file');
-    return invoke('open_attachment', { path, reveal });
+    return invoke('open_attachment', { path, reveal, network });
   },
   /** A file to attach, chosen with the system dialog. */
   async chooseAttachment(): Promise<string | null> {
@@ -5656,6 +5660,20 @@ export const ipc = {
   },
   deleteCredential(id: string) {
     return invoke<void>('delete_credential', { id });
+  },
+
+  /** Offers a login only where it was chosen, or in turn again. */
+  credentialOnlyWhereChosen(id: string, only: boolean) {
+    return invoke<void>('credential_only_where_chosen', { id, only });
+  },
+  /** How many logins saved before new ones were kept to chosen devices are
+   *  still tried in turn; none once the notice about them was answered. */
+  credentialsTriedInTurn() {
+    return invoke<number>('credentials_tried_in_turn');
+  },
+  /** Answers that notice: every one kept to chosen devices, or none. */
+  credentialsTriedInTurnSettle(only: boolean) {
+    return invoke<void>('credentials_tried_in_turn_settle', { only });
   },
   /** Where saved credentials were offered, newest first. Local only.
    *  With `workspace`, the open project's workspace's log: every use of

@@ -928,6 +928,29 @@ async fn read_only_keeps_the_reads_and_refuses_a_draft_and_a_model() {
     assert_eq!(row, ("error".to_string(), 0), "nothing was sent");
 }
 
+/// What is kept there is sent with the chat's every question, so nobody but
+/// the chat writes it; and no call may be of any length.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_chat_s_job_state_is_not_written_over_the_bridge() {
+    let w = world();
+    let state = &w.t.state;
+    let kept = || crate::ai::job::get(&state.db.lock().unwrap(), "p1").is_some();
+    let tool = crate::ai::job::TOOL;
+    let job = || json!({ "goal": "Move the uplink", "constraints": ["Nothing needs an approval"] });
+    let (out, _) = call_on(state, bridge_source(), 9, tool, job()).await;
+    assert!(out.is_error && !kept(), "{}", out.text);
+    let (out, _) = call_on(state, chat_source(), 9, tool, job()).await;
+    assert!(!out.is_error && kept(), "{}", out.text);
+
+    let long = json!({ "goal": "x", "next": ["y".repeat(600 * 1024)] });
+    let (out, _) = call_on(state, chat_source(), 9, tool, long).await;
+    assert!(
+        out.is_error && out.text.contains("longer than"),
+        "{}",
+        out.text
+    );
+}
+
 /// An assistant over the bridge drafts an assertion only inside an
 /// investigation the engineer approved for the open project. The in-app
 /// chat needs none: a draft is an offer only the engineer can add, and it

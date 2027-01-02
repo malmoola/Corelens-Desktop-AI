@@ -1706,6 +1706,16 @@ remembered from then on. A login typed for one run has no vault reference
 and is never remembered. Each login offered is listed under **Where they
 were used**.
 
+**Keeping a login to chosen devices.** A new SSH login, typed or imported,
+goes only to devices it is chosen for: in the device, in a saved-login rule,
+or as the login a job starts with. A device that accepted it once keeps
+getting it. It is never tried in turn on another device by a discovery or any
+other job, and Ask AI asks you before it starts a discovery with it. Untick
+**Only where chosen** beside the login in the project's credentials to have it
+tried in turn, as every login was before 2.36.2. Logins saved before that stay
+as they were: a notice after the update says how many there are, with a button
+to keep them all to chosen devices.
+
 **Starting too often.** A crawl, sweep, backup or validation started many times
 within a minute is refused with how long to wait. A person never meets this; it
 stops a fault from scanning a network in a loop.
@@ -3576,6 +3586,14 @@ Every proposal and what became of it is kept under the project's
 exports with **Export as Markdown…** or **Export as CSV…**.
 
 ## What Ask AI does without asking, and what waits for you
+
+**A device met for the first time.** Ask AI, an assistant and **Diagnose
+network** send a login only to a device whose SSH host key this project keeps
+already: one you discovered, opened in the terminal or approved. That holds
+for a diagnosis you start yourself too. For any other device no login is
+sent. The key waits above the conversation in Ask AI, in Diagnose network and
+under **SSH host keys** in the project's Settings. Compare it with the
+device's own, press **Approve**, and ask or run the diagnosis again.
 
 Ask AI reads your devices without asking you: it runs read-only commands
 and diagnoses with the logins you saved, and no dialog opens. Corelens, not

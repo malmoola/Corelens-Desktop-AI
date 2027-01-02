@@ -777,10 +777,58 @@ fn folder_to_show(path: &std::path::Path) -> Option<std::path::PathBuf> {
     }
 }
 
+/// The computer a path leads to over the network: `\\server\share` in any
+/// spelling Windows takes, its `\\?\UNC\` and `\\.\` forms, and the
+/// folder where a Mac or Linux mounts what is named in it. None for a path
+/// of this computer, a mapped drive among them.
+fn on_the_network(path: &str) -> Option<String> {
+    let path = path.trim().replace('\\', "/");
+    let named = |rest: &str| {
+        let host = rest.trim_start_matches('/').split('/').next();
+        host.unwrap_or("").to_string()
+    };
+    if let Some(rest) = path.strip_prefix("/net/") {
+        return Some(named(rest));
+    }
+    let rest = path
+        .strip_prefix("//")
+        // Written as a path of the system's own namespace, one slash and two.
+        .or_else(|| path.strip_prefix("/??/").map(|_| &path[1..]))?;
+    let Some(device) = ["?/", "./", "??/"]
+        .iter()
+        .find_map(|p| rest.strip_prefix(p))
+    else {
+        return Some(named(rest));
+    };
+    let bytes = device.as_bytes();
+    // `\\?\C:\…`, a long path of this computer.
+    if bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && &bytes[1..3] == b":/" {
+        return None;
+    }
+    let first = device.split('/').next().unwrap_or("");
+    Some(if first.eq_ignore_ascii_case("unc") {
+        named(&device[first.len()..])
+    } else {
+        named(device)
+    })
+}
+
 /// Opens a device attachment, or shows the folder it is in. Showing
 /// the folder never opens the file itself.
+///
+/// A path on the network is not touched until the person has said yes:
+/// looking whether it is there is enough for the system to offer that
+/// computer the person's own login. Without `network` it answers with the
+/// computer's name, for the window to ask about.
 #[tauri::command]
-pub fn open_attachment(path: String, reveal: bool) -> CmdResult<()> {
+pub fn open_attachment(path: String, reveal: bool, network: bool) -> CmdResult<Option<String>> {
+    if let Some(server) = on_the_network(&path).filter(|_| !network) {
+        return Ok(Some(server));
+    }
+    open_attached(path, reveal).map(|()| None)
+}
+
+fn open_attached(path: String, reveal: bool) -> CmdResult<()> {
     let p = std::path::PathBuf::from(path.trim());
     if reveal {
         if !p.is_absolute() || !p.exists() {
@@ -1791,6 +1839,40 @@ mod link_tests {
     // installed on CI. This tests the actual security boundary: a link on a
     // device or note can arrive inside an imported or shared project file,
     // and must never be trusted to name anything but a web page.
+    /// A path on another computer is only named until the person says yes:
+    /// nothing looks for it. A path of this computer is opened as before.
+    #[test]
+    fn an_attachment_on_the_network_waits_for_a_yes() {
+        for (path, server) in [
+            (r"\\files.example.test\share\a.pdf", "files.example.test"),
+            (r"//files.example.test/share/a.pdf", "files.example.test"),
+            (r"\/192.0.2.9\share\a.pdf", "192.0.2.9"),
+            (r" \\?\UNC\192.0.2.9\share\a.pdf", "192.0.2.9"),
+            (r"\\?\unc\192.0.2.9\share\a.pdf", "192.0.2.9"),
+            (r"\??\UNC\192.0.2.9\share\a.pdf", "192.0.2.9"),
+            (r"\\.\UNC\192.0.2.9\share\a.pdf", "192.0.2.9"),
+            (r"\\192.0.2.9@80\dav\a.pdf", "192.0.2.9@80"),
+            ("/net/192.0.2.9/share/a.pdf", "192.0.2.9"),
+        ] {
+            for reveal in [false, true] {
+                assert_eq!(
+                    open_attachment(path.into(), reveal, false),
+                    Ok(Some(server.into())),
+                    "{path}"
+                );
+            }
+        }
+        for path in [
+            r"C:\docs\a.pdf",
+            r"\\?\C:\docs\a.pdf",
+            "/home/x/a.pdf",
+            "a.pdf",
+        ] {
+            assert_eq!(on_the_network(path), None, "{path}");
+        }
+        assert!(open_attachment("/nowhere/a.pdf".into(), false, false).is_err());
+    }
+
     #[test]
     fn rejects_a_file_url() {
         let err = open_external_url("file:///etc/passwd".into()).unwrap_err();

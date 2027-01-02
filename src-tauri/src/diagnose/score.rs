@@ -331,6 +331,7 @@ async fn diagnose_stopped_at(
     stop_at: Option<usize>,
 ) -> (Report, Vec<Asked>) {
     let sim = Simulator::start(net, scenario, 0).await.unwrap();
+    crate::mcp::fake_keys::approve_all(&sim);
     let state = crate::mcp::roundtrip::app_state_as("unused", true);
     let package: db::ProjectPackage = serde_json::from_value(json!({
         "meta": { "id": "p1", "name": "Simulated", "customer": "", "site": "HQ", "created_at": 1, "updated_at": 1 },
@@ -838,6 +839,7 @@ async fn the_ai_s_show_command_reads_a_simulated_switch_and_never_configures_it(
     use corelens_discover::ssh::{Credentials, Secret};
     let net = network("campus");
     let sim = Simulator::start(&net, None, 0).await.unwrap();
+    crate::mcp::fake_keys::approve_all(&sim);
     let logins = vec![Credentials {
         username: "reader".into(),
         password: Secret::new(PASSWORD),
@@ -1378,6 +1380,7 @@ struct Faulted {
 impl Faulted {
     async fn start(net: &Network, scenario: &Scenario, document: Value) -> Self {
         let sim = Simulator::start(net, Some(scenario), 0).await.unwrap();
+        crate::mcp::fake_keys::approve_all(&sim);
         let state = crate::mcp::roundtrip::app_state_as("unused", true);
         let package: db::ProjectPackage = serde_json::from_value(json!({
             "meta": { "id": "p1", "name": "Simulated", "customer": "", "site": "HQ", "created_at": 1, "updated_at": 1 },
@@ -1790,6 +1793,7 @@ async fn a_loop_is_ruled_out_only_where_every_way_round_was_read() {
 /// A project with no collection run, its devices answering.
 async fn uncollected(net: &Network) -> (Simulator, crate::AppState) {
     let sim = Simulator::start(net, None, 0).await.unwrap();
+    crate::mcp::fake_keys::approve_all(&sim);
     let state = crate::mcp::roundtrip::app_state_as("unused", true);
     let package: db::ProjectPackage = serde_json::from_value(json!({
         "meta": { "id": "p1", "name": "Simulated", "customer": "", "site": "HQ", "created_at": 1, "updated_at": 1 },

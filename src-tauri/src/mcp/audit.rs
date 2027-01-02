@@ -13,6 +13,8 @@ use corelens_diagnose::report::counted;
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 
+use super::redact;
+
 /// Schema 9.
 pub fn tables(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch(
@@ -96,11 +98,30 @@ pub const LOCAL_ONLY_TOOL: &str = "local_only";
 /// device, its address, the lines and their size, never their text.
 pub const COPILOT_TOOL: &str = "copilot";
 
+/// The most characters kept of each text of a row but its result, which is
+/// capped before it is returned: the caller wrote them, at any length.
+const KEPT: usize = 16_000;
+
+/// `text` on one line, as a field of a Markdown record holds it: a line
+/// break in it would begin a heading or an entry of its own, and markup in
+/// it would be drawn.
+pub(crate) fn one_line(text: &str) -> String {
+    let flat: String = text
+        .chars()
+        .map(|c| match c {
+            '\u{2028}' | '\u{2029}' => ' ',
+            c if c.is_control() => ' ',
+            c => c,
+        })
+        .collect();
+    flat.replace('<', "&lt;").replace("](", "] (")
+}
+
 pub fn record(conn: &Connection, e: &Entry) -> rusqlite::Result<i64> {
     conn.execute(
         "INSERT INTO mcp_audit (at_ms, project_id, tool, arguments, device, address, command, outcome, result, bytes, duration_ms, investigation_id)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
-        params![e.at_ms, e.project_id, e.tool, e.arguments, e.device, e.address, e.command, e.outcome, e.result, e.bytes, e.duration_ms, e.investigation_id.as_deref().unwrap_or("")],
+        params![e.at_ms, e.project_id, redact::cut(&e.tool, 200), redact::cut(&e.arguments, KEPT), redact::cut(&e.device, 1_000), redact::cut(&e.address, 1_000), redact::cut(&e.command, KEPT), e.outcome, e.result, e.bytes, e.duration_ms, e.investigation_id.as_deref().unwrap_or("")],
     )?;
     Ok(conn.last_insert_rowid())
 }
@@ -180,7 +201,7 @@ pub fn prune(conn: &Connection, now_ms: i64) -> rusqlite::Result<usize> {
     let before = now_ms - days * 86_400_000;
     let mut removed = conn.execute("DELETE FROM mcp_audit WHERE at_ms < ?1", params![before])?;
     let total: i64 = conn.query_row(
-        "SELECT COALESCE(SUM(LENGTH(result) + LENGTH(arguments) + 256), 0) FROM mcp_audit",
+        "SELECT COALESCE(SUM(LENGTH(result) + LENGTH(arguments) + LENGTH(command) + LENGTH(device) + LENGTH(address) + 256), 0) FROM mcp_audit",
         [],
         |r| r.get(0),
     )?;
@@ -189,7 +210,7 @@ pub fn prune(conn: &Connection, now_ms: i64) -> rusqlite::Result<usize> {
         removed += conn.execute(
             "DELETE FROM mcp_audit WHERE id IN (
                 SELECT id FROM (
-                    SELECT id, SUM(LENGTH(result) + LENGTH(arguments) + 256) OVER (ORDER BY at_ms DESC, id DESC) AS kept
+                    SELECT id, SUM(LENGTH(result) + LENGTH(arguments) + LENGTH(command) + LENGTH(device) + LENGTH(address) + 256) OVER (ORDER BY at_ms DESC, id DESC) AS kept
                     FROM mcp_audit
                 ) WHERE kept > ?1
             )",
@@ -237,36 +258,43 @@ pub fn when(ms: i64) -> String {
     )
 }
 
+/// `text` inside a pair of backticks: one line, no backtick of its own.
+fn code(text: &str) -> String {
+    text.replace('`', "'")
+        .replace(|c: char| c.is_control(), " ")
+}
+
 /// The rows, oldest first, as a change record a person can read and file.
 pub fn change_record(project: &str, entries: &[Entry]) -> String {
     let mut out = format!(
-        "# Change record — {project}\n\nWhat an AI assistant asked Corelens Desktop AI to do, and what Corelens returned to it, \
+        "# Change record — {}\n\nWhat an AI assistant asked Corelens Desktop AI to do, and what Corelens returned to it, \
          with passwords, keys and community strings removed. Oldest first. {}.\n\n",
+        one_line(project),
         counted(entries.len(), "call", "calls")
     );
     for e in entries.iter().rev() {
         out.push_str(&format!(
             "## {} — {}{}\n\n",
             when(e.at_ms),
-            e.tool,
+            one_line(&e.tool),
             if e.device.is_empty() {
                 String::new()
             } else {
-                format!(" on {}", e.device)
+                format!(" on {}", one_line(&e.device))
             }
         ));
         if !e.address.is_empty() {
-            out.push_str(&format!("- Address: {}\n", e.address));
+            out.push_str(&format!("- Address: {}\n", one_line(&e.address)));
         }
         if !e.command.is_empty() {
-            out.push_str(&format!("- Command: `{}`\n", e.command.replace('`', "'")));
+            out.push_str(&format!("- Command: `{}`\n", code(&e.command)));
         }
         if !e.investigation().is_empty() {
             out.push_str(&format!("- Investigation: {}\n", e.investigation()));
         }
         out.push_str(&format!(
             "- Arguments: `{}`\n- Outcome: {} ({} bytes, {} ms)\n\n",
-            e.arguments.replace('`', "'"),
+            code(&e.arguments),
             e.outcome,
             e.bytes,
             e.duration_ms
@@ -458,6 +486,45 @@ mod tests {
         assert_eq!(purge_orphans(&c).unwrap(), 1);
         assert_eq!(clear(&c, Some("p1")).unwrap(), 2);
         assert!(list(&c, None, 10).unwrap().is_empty());
+    }
+
+    #[test]
+    fn no_field_of_the_record_makes_a_line_of_its_own() {
+        let forged = "SW1\n\n## 2027-01-01 — approved\r\n- Outcome: ok\u{2028}<!-- ![x](http://198.51.100.9/a)";
+        let e = Entry {
+            tool: forged.into(),
+            device: forged.into(),
+            address: forged.into(),
+            command: forged.into(),
+            arguments: forged.into(),
+            outcome: "ok".into(),
+            ..Default::default()
+        };
+        let r = change_record(forged, &[e]);
+        assert_eq!(r.lines().filter(|l| l.starts_with('#')).count(), 2, "{r}");
+        assert_eq!(r.matches("\n- Outcome:").count(), 1, "{r}");
+        assert!(!one_line(forged).contains("<!--") && !one_line(forged).contains("]("));
+    }
+
+    #[test]
+    fn a_row_keeps_a_bounded_length_of_what_a_caller_wrote_and_all_of_it_counts() {
+        let c = conn();
+        let long = "x".repeat(200_000);
+        let e = Entry {
+            at_ms: 1,
+            tool: long.clone(),
+            arguments: long.clone(),
+            device: long.clone(),
+            address: long.clone(),
+            command: long.clone(),
+            outcome: "ok".into(),
+            ..Default::default()
+        };
+        record(&c, &e).unwrap();
+        let kept = &list(&c, None, 1).unwrap()[0];
+        assert_eq!(kept.arguments.len(), KEPT);
+        assert_eq!(kept.command.len(), KEPT);
+        assert!(kept.tool.len() + kept.device.len() + kept.address.len() <= 2_200);
     }
 
     #[test]

@@ -4,21 +4,28 @@ import { t } from '../i18n';
 import { ipc, isDesktop, type WaitingCertificate } from '../lib/ipc';
 import { problemText } from '../lib/problem';
 
+const APPROVED = { api: 'apiCertificates.approved', windows: 'apiCertificates.approvedWindows', ssh: 'apiCertificates.approvedDevice' } as const;
+const HINT = { api: 'apiCertificates.approveHint', windows: 'apiCertificates.approveWindowsHint', ssh: 'apiCertificates.approveDeviceHint' } as const;
+/** The kinds an assistant's session waits on. Kept here, so that the list stays the same one from drawing to drawing. */
+export const SSH_KINDS = ['windows', 'ssh'] as const;
+export const WINDOWS_ONLY = ['windows'] as const;
+
 /**
- * The certificates of device APIs, and the SSH host keys of machines a
- * Windows login would go to, that were met for the first time. No login
+ * The certificates of device APIs, the SSH host keys of machines a Windows
+ * login would go to, and those of devices an assistant would sign in to,
+ * that were met for the first time. No login
  * is sent to one until the person approves it here, by the fingerprint shown.
- * Nothing is drawn while none waits; `only` leaves out the other kind. `watch` changes when there may be new
+ * Nothing is drawn while none waits; `only` leaves out the other kinds. `watch` changes when there may be new
  * ones: a collection that ended, the section being shown.
  */
-export function ApiCertificates({ watch, only, onApproved }: { watch: unknown; only?: WaitingCertificate['kind']; onApproved?: () => void }) {
+export function ApiCertificates({ watch, only, onApproved }: { watch: unknown; only?: readonly WaitingCertificate['kind'][]; onApproved?: () => void }) {
   const [waiting, setWaiting] = useState<WaitingCertificate[]>([]);
   const [note, setNote] = useState('');
   const [problem, setProblem] = useState('');
   const [busy, setBusy] = useState(false);
 
   const reload = useCallback(() => {
-    void ipc.apiCertificatesWaiting().then((w) => setWaiting((w ?? []).filter((c) => !only || c.kind === only))).catch(() => setWaiting([]));
+    void ipc.apiCertificatesWaiting().then((w) => setWaiting((w ?? []).filter((c) => !only || only.includes(c.kind)))).catch(() => setWaiting([]));
   }, [only]);
   useEffect(() => reload(), [reload, watch]);
 
@@ -29,7 +36,7 @@ export function ApiCertificates({ watch, only, onApproved }: { watch: unknown; o
     ipc
       .apiCertificateDecide(c, approve)
       .then(() => {
-        setNote(t(approve ? (c.kind === 'windows' ? 'apiCertificates.approvedWindows' : 'apiCertificates.approved') : 'apiCertificates.refused', { host: c.host }));
+        setNote(t(approve ? (APPROVED[c.kind]) : 'apiCertificates.refused', { host: c.host }));
         if (approve) onApproved?.();
       })
       .catch((e: unknown) => setProblem(problemText(e)))
@@ -53,9 +60,9 @@ export function ApiCertificates({ watch, only, onApproved }: { watch: unknown; o
             <tbody>
               {waiting.map((c) => (
                 <tr key={`${c.kind}:${c.host}:${c.port}`} data-host={c.host}>
-                  <td className="cv-mono">{c.port === (c.kind === 'windows' ? 22 : 443) ? c.host : `${c.host}:${c.port}`}</td>
+                  <td className="cv-mono">{c.port === (c.kind === 'api' ? 443 : 22) ? c.host : `${c.host}:${c.port}`}</td>
                   <td>
-                    <div>{c.kind === 'windows' ? t('apiCertificates.windowsKey') : t('apiCertificates.named', { subject: c.certificate.subject || '?', issuer: c.certificate.issuer || '?' })}</div>
+                    <div>{c.kind !== 'api' ? t(c.kind === 'windows' ? 'apiCertificates.windowsKey' : 'apiCertificates.deviceKey') : t('apiCertificates.named', { subject: c.certificate.subject || '?', issuer: c.certificate.issuer || '?' })}</div>
                     {c.certificate.validUntil && (
                       <div className={c.certificate.expired ? 'cv-warn' : undefined}>
                         {t(c.certificate.expired ? 'apiCertificates.expired' : 'apiCertificates.until', { when: c.certificate.validUntil })}
@@ -64,7 +71,7 @@ export function ApiCertificates({ watch, only, onApproved }: { watch: unknown; o
                     <div className="cv-mono cv-fingerprint">{c.certificate.fingerprint}</div>
                   </td>
                   <td>
-                    <button type="button" className="cv-btn cv-btn-small" data-action="api-certificate-approve" title={t(c.kind === 'windows' ? 'apiCertificates.approveWindowsHint' : 'apiCertificates.approveHint')} disabled={busy}
+                    <button type="button" className="cv-btn cv-btn-small" data-action="api-certificate-approve" title={t(HINT[c.kind])} disabled={busy}
                       onClick={() => decide(c, true)}>{t('apiCertificates.approve')}</button>
                     <button type="button" className="cv-btn cv-btn-small" data-action="api-certificate-refuse" title={t('apiCertificates.refuseHint')} disabled={busy}
                       onClick={() => decide(c, false)}>{t('apiCertificates.refuse')}</button>
