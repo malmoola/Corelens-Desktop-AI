@@ -1071,6 +1071,41 @@ fn an_fmc_deployment_is_not_a_step() {
 }
 
 #[test]
+fn an_fmc_change_names_a_host_and_nothing_else() {
+    let mut p = proposal(
+        json!([{ "method": "PUT", "path": "/object/networks/n-1", "body": { "name": "x" } }]),
+    );
+    p.target = ApiTarget::Fmc;
+    let host = |p: &mut super::Proposal, h: &str| {
+        p.host = Some(h.into());
+        super::host_ok(p)
+    };
+    for h in [
+        "fmc.example.com",
+        "192.0.2.5:8443",
+        "[2001:db8::5]:443",
+        "2001:db8::5",
+    ] {
+        assert!(host(&mut p, h).is_ok(), "{h}");
+    }
+    for h in [
+        "[api.us.security.cisco.com]@192.0.2.66",
+        "fmc.example.com@192.0.2.66",
+        "fmc.example.com/x",
+        "fmc.example.com#",
+        "fmc.example.com:443:1",
+        "[fmc.example.com]",
+        "fmc example.com",
+        "",
+    ] {
+        assert!(host(&mut p, h).is_err(), "{h}");
+        assert!(check(&p).is_err(), "{h}");
+    }
+    p.target = ApiTarget::Cdfmc;
+    assert!(host(&mut p, "fmc.example.com").is_err());
+}
+
+#[test]
 fn a_step_that_would_hide_part_of_itself_is_refused() {
     let given =
         proposal(json!([{ "method": "PUT", "path": "/networks/L_1/a", "body": { "name": "x" } }]))
@@ -1079,4 +1114,24 @@ fn a_step_that_would_hide_part_of_itself_is_refused() {
     let mut shown = given.clone();
     shown[0].body = Some(json!({ "name": "<removed-by-corelens>" }));
     assert_eq!(hidden_in(&given, &shown), Some(0));
+}
+
+#[test]
+fn the_vendors_own_names_for_a_secret_are_known() {
+    for k in ["v3AuthPass", "v3PrivPass", "regKey", "keyString", "authPwd"] {
+        assert!(super::secret_key(k), "{k}");
+    }
+    for k in ["bypass", "enabled", "keyId", "name"] {
+        assert!(!super::secret_key(k), "{k}");
+    }
+}
+
+#[test]
+fn a_path_holds_no_part_that_is_dropped_on_the_way() {
+    for p in ["/a/./b", "/a//b", "//a", "/a/b#c", "/./a"] {
+        assert!(!super::path_ok(p), "{p}");
+    }
+    for p in ["/a/b", "/a/b/", "/a/b?x=1&y=//z"] {
+        assert!(super::path_ok(p), "{p}");
+    }
 }

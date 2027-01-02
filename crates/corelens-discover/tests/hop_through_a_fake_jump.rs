@@ -730,5 +730,6 @@ async fn a_changed_key_at_the_far_end_of_a_hop_ends_it() {
         .await
         .expect_err("a changed key is refused");
     assert!(err.to_string().contains("198.51.100.13"), "{err}");
+    assert!(matches!(err, SshError::HostKeyChanged(_)), "{err}");
     assert_eq!(second.hostname(), "leaf-b02");
 }

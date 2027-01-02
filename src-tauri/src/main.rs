@@ -69,6 +69,7 @@ mod neighbours;
 mod plan;
 mod policy;
 mod query;
+mod releases;
 mod samples;
 mod shared;
 mod sweep_store;
@@ -800,6 +801,8 @@ fn main() {
             advisories::advisories_plan,
             advisories::advisories_decline,
             advisories::advisories_check,
+            releases::release_checks,
+            releases::release_check,
             ai::ai_models,
             ai::ai_test_connection,
             ai::ai_context_check,
@@ -1033,6 +1036,9 @@ fn main() {
             vault_commands::export_workspace_vault,
             vault_commands::import_workspace_vault,
             vault_commands::delete_credential,
+            vault_commands::credential_only_where_chosen,
+            vault_commands::credentials_tried_in_turn,
+            vault_commands::credentials_tried_in_turn_settle,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Corelens")

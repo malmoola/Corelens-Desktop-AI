@@ -41,4 +41,4 @@ specialists:
   - id: platform
     title: Platform health, software and configuration
     about: CPU, memory, environment, storage, reloads, logs, published advisories and configuration drift.
-    checks: ["health.*", "drift.*", "x.known_advisory"]
+    checks: ["health.*", "drift.*", "x.known_advisory", "x.newer_release"]

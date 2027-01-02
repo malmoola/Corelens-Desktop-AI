@@ -898,7 +898,7 @@ pub struct DeviceSummary {
     pub unread: Vec<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct LogEntry {
     pub device_id: String,

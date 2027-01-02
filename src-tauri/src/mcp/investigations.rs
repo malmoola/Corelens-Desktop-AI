@@ -233,12 +233,13 @@ fn covers_at(names: &[String], ids: &[Vec<String>], places: &[String], d: &Wante
 }
 
 /// A device as an approval shows it: its name, with its address where
-/// another device of the project has the same name.
+/// another device of the project has the same name, and where an assistant
+/// drew it, whose name for it says nothing of where it is.
 fn shown(all: &[project::Device], d: &project::Device) -> String {
     let shared = all
         .iter()
         .any(|x| !x.same_as(d) && x.label().eq_ignore_ascii_case(d.label()));
-    if shared {
+    if shared || d.field("discoveredVia") == "Assistant" {
         format!(
             "{} ({})",
             d.label(),
@@ -1646,6 +1647,26 @@ pub fn seed_approved(conn: &Connection, project_id: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A device an assistant drew is approved by where it is, not by the
+    /// name the assistant gave it alone.
+    #[test]
+    fn a_device_an_assistant_drew_is_shown_with_its_address() {
+        let of = |via: &str| project::Device {
+            id: "n1".into(),
+            page: "P".into(),
+            data: serde_json::json!({
+                "label": "CORE-1",
+                "discoveredVia": via,
+                "addresses": [{ "address": "192.0.2.9" }]
+            }),
+            aliases: Vec::new(),
+            drawings: Vec::new(),
+        };
+        let (drawn, found) = (of("Assistant"), of("CDP"));
+        assert_eq!(shown(&[], &drawn), "CORE-1 (192.0.2.9)");
+        assert_eq!(shown(&[], &found), "CORE-1");
+    }
 
     /// An investigation and a change proposed by the same assistant are
     /// known to be its, however each names it; another's are not.

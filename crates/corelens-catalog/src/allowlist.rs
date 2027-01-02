@@ -55,6 +55,12 @@ use std::sync::OnceLock;
 
 use regex::Regex;
 
+/// Read-only commands taken only as they stand, with nothing after them:
+/// other lines that begin as they do act on the device.
+const WHOLE: &[&str] = &[
+    "request system software info preferred", // PAN-OS: lists releases, installs none
+];
+
 /// Read-only commands the spec lists that its own regex does not reach. Literal prefixes.
 const LITERALS: &[&str] = &[
     "execute switch-controller get-conn-status",
@@ -803,7 +809,7 @@ pub fn verdict(command: &str) -> Verdict {
     if let Some(why) = help_key_misplaced(trimmed) {
         return Verdict::Refused(why.into());
     }
-    let literal = LITERALS.iter().any(|l| trimmed.starts_with(l));
+    let literal = LITERALS.iter().any(|l| trimmed.starts_with(l)) || WHOLE.contains(&trimmed);
     if !literal && !verb().is_match(trimmed) {
         return Verdict::Refused("first word is not a read verb".into());
     }

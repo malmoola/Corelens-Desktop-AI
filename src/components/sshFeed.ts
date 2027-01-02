@@ -15,7 +15,7 @@
  */
 import type { FitAddon } from '@xterm/addon-fit';
 import type { SearchAddon } from '@xterm/addon-search';
-import type { Terminal } from '@xterm/xterm';
+import type { IMarker, Terminal } from '@xterm/xterm';
 import { t } from '../i18n';
 import type { Colouriser } from '../lib/colourise';
 import { ipc, type SshEvent } from '../lib/ipc';
@@ -46,6 +46,11 @@ export type Held = {
   /** The screen's room is changing (a fit, and the frame it is drawn in):
    *  a scroll now is the resize's, whatever the person did a moment ago. */
   fitting?: boolean;
+  /** The last line on show in a screen the person left scrolled up: it
+   *  stays the same line while the device writes and the room changes. */
+  place?: IMarker;
+  /** Counts the changes of its room, so that only the last one settles it. */
+  pass?: number;
   /** Writes through what the colouriser is holding, a moment after the
    *  device stops talking. */
   settle?: ReturnType<typeof setTimeout>;
@@ -74,6 +79,12 @@ export function followScrolling(held: Held) {
   if (!el) return;
   const theirs = () => {
     held.scrollingUntil = performance.now() + 1000;
+    // Scrolled while its room was still settling: from here the place is
+    // the person's, and the change no longer puts the old one back.
+    if (held.fitting) {
+      held.fitting = false;
+      held.pass = (held.pass ?? 0) + 1;
+    }
   };
   el.addEventListener('wheel', theirs, { capture: true, passive: true });
   el.addEventListener('keydown', (e) => {
@@ -84,26 +95,56 @@ export function followScrolling(held: Held) {
   // is a scroll; anywhere else it is one once it has become a drag, which
   // scrolls when a selection is pulled past the edge.
   let pressed: { x: number; y: number } | null = null;
+  let dragging = false;
   el.addEventListener('pointerdown', (e) => {
     pressed = { x: e.clientX, y: e.clientY };
     const on = e.target as { classList?: { contains: (name: string) => boolean } } | null;
-    if (on?.classList?.contains('xterm-viewport')) theirs();
+    dragging = !!on?.classList?.contains('xterm-viewport');
+    if (dragging) theirs();
   }, { capture: true });
   el.addEventListener('pointermove', (e) => {
+    if (!e.buttons) dragging = false;
     if (!e.buttons || !pressed) return;
-    if (Math.abs(e.clientX - pressed.x) + Math.abs(e.clientY - pressed.y) >= DRAG_PX) theirs();
+    if (Math.abs(e.clientX - pressed.x) + Math.abs(e.clientY - pressed.y) >= DRAG_PX) {
+      dragging = true;
+      theirs();
+    }
   }, { capture: true, passive: true });
-  el.addEventListener('pointerup', () => { pressed = null; }, { capture: true, passive: true });
+  el.addEventListener('pointerup', () => { pressed = null; dragging = false; }, { capture: true, passive: true });
+  const byHand = () => dragging || (held.scrollingUntil ?? 0) >= performance.now();
   const look = () => {
-    if (held.fitting || (held.scrollingUntil ?? 0) < performance.now()) return;
-    const buffer = held.term.buffer.active;
-    held.pinned = buffer.viewportY >= buffer.baseY;
+    if (!held.fitting && byHand()) lookAt(held);
   };
   // A wheel or the scroll bar moves the viewport element, which xterm does
   // not report as a scroll of its own; a key (Shift+Page Up) moves the
   // buffer, which it does.
-  el.querySelector('.xterm-viewport')?.addEventListener('scroll', look, { passive: true });
+  const bar = el.querySelector('.xterm-viewport');
+  bar?.addEventListener('scroll', () => {
+    if (held.fitting) return;
+    if (!byHand()) {
+      // Nobody's scroll: xterm's own, told late, which can move the view.
+      settleAt(held);
+      return;
+    }
+    // A wheel that rolls on is still the person's.
+    held.scrollingUntil = Math.max(held.scrollingUntil ?? 0, performance.now() + 150);
+    // xterm passes over one scroll after it placed the bar of a screen that
+    // was hidden, and the view would stay where it was: it goes to the bar.
+    const { viewportY, baseY } = held.term.buffer.active;
+    const travel = bar.scrollHeight - bar.clientHeight;
+    const line = travel > 0 && baseY > 0 ? Math.round((bar.scrollTop * baseY) / travel) : viewportY;
+    if (line !== viewportY) held.term.scrollToLine(line);
+    look();
+  }, { passive: true });
   held.term.onScroll(look);
+  // The scroll area can grow after the view was put at the newest line, the
+  // bar then standing a line short of its end: put there as the size changes.
+  const area = el.querySelector('.xterm-scroll-area');
+  if (area && typeof ResizeObserver !== 'undefined') {
+    new ResizeObserver(() => {
+      if (!held.fitting && !byHand()) settleAt(held);
+    }).observe(area);
+  }
   // Typing brings the screen back to the prompt, as xterm itself does.
   held.term.onData(() => {
     held.pinned = true;
@@ -136,16 +177,18 @@ export function hideSelectionOutOfView(held: Held) {
  *  newest line is the person's, who asked for that line, and stays there
  *  when the search's bar closes or anything else changes the room. */
 export function followUnlessAway(held: Held) {
-  const buffer = held.term.buffer.active;
-  held.pinned = buffer.viewportY >= buffer.baseY;
+  lookAt(held);
 }
 
 /**
  * Puts the scroll bar back where the view is. A screen taken out of the
  * page, or hidden, loses the position of its scroll bar and not the lines
  * it shows: the prompt was drawn with the bar at the very top, so the wheel
- * did nothing upwards and jumped to the oldest line downwards. xterm moves
- * the bar only when the view moves, so the view is moved a line and back.
+ * did nothing upwards and jumped to the oldest line downwards. The bar is
+ * put where the view's first line is: xterm reads that
+ * position back as the line it already shows, and moves nothing. Moving the
+ * view a line and back instead could leave the bar a line short, where the
+ * frame between the two moves was the last one drawn.
  * Answers whether it had to.
  */
 function setScrollBar(held: Held): boolean {
@@ -154,31 +197,75 @@ function setScrollBar(held: Held): boolean {
   // Nothing to scroll, or no size to scroll in yet.
   if (!bar?.clientHeight || !baseY) return false;
   const travel = bar.scrollHeight - bar.clientHeight;
-  const line = travel / baseY;
-  if (line > 0 && Math.abs(bar.scrollTop - viewportY * line) < line) return false;
-  const step = viewportY > 0 ? -1 : 1;
-  held.term.scrollLines(step);
-  held.term.scrollLines(-step);
+  const at = (travel * viewportY) / baseY;
+  // The wheel stops between two lines, and a screen left scrolled up keeps
+  // where it stopped; one at the newest line has its bar at the very end.
+  const near = viewportY === baseY ? 1 : travel / baseY;
+  if (travel <= 0 || Math.abs(bar.scrollTop - at) < near) return false;
+  bar.scrollTop = at;
   return true;
 }
 
-/** Puts a screen that follows the newest line back at it, now and once
- *  the change of its room has been drawn. Until then a scroll is the
- *  change's own and says nothing of where the person wants the screen. */
-export function keepAtNewest(held: Held) {
+/** Whether the view follows the newest line or was left further up by the
+ *  person, and then where. */
+function lookAt(held: Held) {
+  const { viewportY, baseY, cursorY } = held.term.buffer.active;
+  held.pinned = viewportY >= baseY;
+  held.place?.dispose();
+  held.place = held.pinned ? undefined : held.term.registerMarker(viewportY + held.term.rows - 1 - (baseY + cursorY));
+}
+
+/** The room of a screen starts to change. A scroll from here on is the
+ *  change's own, also right after one of the person's, until they scroll
+ *  again. */
+function roomChanges(held: Held) {
   held.fitting = true;
-  if (held.pinned !== false) held.term.scrollToBottom();
+  held.scrollingUntil = 0;
+}
+
+/** Puts a screen back at its place after its room changed: the newest line
+ *  for one that follows it, the same last line for one scrolled up. */
+function putBack(held: Held) {
+  if (held.pinned !== false) {
+    held.term.scrollToBottom();
+    return;
+  }
+  const last = held.place?.line ?? -1;
+  const first = Math.max(0, last - held.term.rows + 1);
+  if (last >= 0 && held.term.buffer.active.viewportY !== first) held.term.scrollToLine(first);
+}
+
+/** The view and its scroll bar at the place of the screen. */
+function settleAt(held: Held): boolean {
+  const { viewportY, baseY } = held.term.buffer.active;
+  if (held.pinned === false || viewportY !== baseY) putBack(held);
+  return setScrollBar(held);
+}
+
+/** Puts a screen back at its place, now and once the change of its room
+ *  has been drawn. Until then a scroll is the change's own and says nothing
+ *  of where the person wants the screen. */
+export function keepAtNewest(held: Held) {
+  roomChanges(held);
+  putBack(held);
+  const pass = (held.pass = (held.pass ?? 0) + 1);
   requestAnimationFrame(() => {
+    // A later change has its own pass, which ends this one's work too.
+    if (held.pass !== pass) return;
     // The scroll a resize causes is told at the start of a frame, before
     // this; one frame more covers the scroll this pass itself makes.
     const here = terminals.get(held.id) === held;
-    if (held.pinned !== false && here) held.term.scrollToBottom();
+    const moved = here && settleAt(held);
     const settled = () => {
-      held.fitting = false;
+      if (held.pass !== pass) return;
+      if (here) settleAt(held);
+      requestAnimationFrame(() => {
+        if (held.pass === pass) held.fitting = false;
+      });
     };
     // A scroll bar put back is moved in the next frame, and says so in the
     // one after: a frame more, and that scroll is still the change's own.
-    if (here && setScrollBar(held)) requestAnimationFrame(() => requestAnimationFrame(settled));
+    if (moved) requestAnimationFrame(() => requestAnimationFrame(settled));
     else requestAnimationFrame(settled);
   });
 }
@@ -187,7 +274,7 @@ export function keepAtNewest(held: Held) {
  *  line. What the fit itself scrolls is the fit's. Throws, as the fit
  *  does, while the screen has no size. */
 export function fitKeeping(held: Held) {
-  held.fitting = true;
+  roomChanges(held);
   try {
     held.fit.fit();
   } finally {
@@ -291,7 +378,7 @@ function lastWords(ended: SshTab | undefined, reason: string): string {
   // A session whose login was typed keeps nothing to log in with again:
   // Enter brings the form back, for the login to be typed again.
   if (ended?.typed && !ended.telnet) line += `\x1b[2m${t('ssh.typedAgain')}\x1b[0m\r\n`;
-  else if (ended?.credentialId || ended?.console || ended?.telnet) line += `\x1b[2m${t('ssh.pressEnter')}\x1b[0m\r\n`;
+  else if (ended?.credentialId || ended?.anySaved || ended?.console || ended?.telnet) line += `\x1b[2m${t('ssh.pressEnter')}\x1b[0m\r\n`;
   return line;
 }
 

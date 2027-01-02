@@ -28,7 +28,7 @@
 //! masked, the value itself being unreadable. Built from Cisco's ASA
 //! documentation; none of it has met an ASA.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 /// One line of configuration and the lines under it.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -1228,6 +1228,14 @@ pub fn tree_diff(before: &Tree, after: &Tree) -> Vec<DiffLine> {
                         out.push(DiffLine::new("+", &format!(" {l}")));
                     }
                 }
+                // The first entry that matches decides, so one that only
+                // moved is a change too.
+                if unnumbered_list(&b) {
+                    for l in moved(&bset, &aset) {
+                        out.push(DiffLine::new("-", &format!(" {l}")));
+                        out.push(DiffLine::new("+", &format!(" {l}")));
+                    }
+                }
             }
             (Some(b), None) => {
                 out.push(DiffLine::new("-", &b.text));
@@ -1245,6 +1253,72 @@ pub fn tree_diff(before: &Tree, after: &Tree) -> Vec<DiffLine> {
         }
     }
     out
+}
+
+/// Whether a block is an access list printed without sequence numbers, in
+/// which an entry is where it stands and one typed goes to the end.
+fn unnumbered_list(n: &Node) -> bool {
+    let t = n.text.to_ascii_lowercase();
+    ["ip access-list ", "ipv6 access-list ", "mac access-list "]
+        .iter()
+        .any(|p| t.starts_with(p))
+        && !n
+            .children
+            .iter()
+            .any(|c| c.text.starts_with(|c: char| c.is_ascii_digit()))
+}
+
+/// The lines of both that stand in another order in `after`: the fewest
+/// that, taken out, leave the rest in one order.
+fn moved<'a>(before: &[String], after: &'a [String]) -> Vec<&'a String> {
+    let place: HashMap<&String, usize> = before.iter().enumerate().map(|(i, l)| (l, i)).collect();
+    let common: Vec<(&String, usize)> = after
+        .iter()
+        .filter_map(|l| place.get(l).map(|&i| (l, i)))
+        .collect();
+    // The longest run that keeps its order, by the last of each length.
+    let mut ends: Vec<usize> = Vec::new();
+    let mut from: Vec<Option<usize>> = Vec::new();
+    for (k, (_, i)) in common.iter().enumerate() {
+        let at = ends.partition_point(|&e| common[e].1 < *i);
+        from.push(at.checked_sub(1).map(|p| ends[p]));
+        if at == ends.len() {
+            ends.push(k);
+        } else {
+            ends[at] = k;
+        }
+    }
+    let mut stays = HashSet::new();
+    let mut next = ends.last().copied();
+    while let Some(k) = next {
+        stays.insert(k);
+        next = from[k];
+    }
+    common
+        .iter()
+        .enumerate()
+        .filter(|(k, _)| !stays.contains(k))
+        .map(|(_, (l, _))| *l)
+        .collect()
+}
+
+/// The access list whose entries the reverse lines would leave in another
+/// order than they had: a removed entry typed again goes to the end, after
+/// entries that may take its traffic first.
+fn out_of_order<'t>(before: &'t Tree, after: &Tree) -> Option<&'t str> {
+    before
+        .lines
+        .iter()
+        .filter(|b| unnumbered_list(b))
+        .find_map(|b| {
+            let a = after.lines.iter().find(|a| a.text == b.text)?;
+            let has = |n: &Node, t: &str| n.children.iter().any(|c| c.text == t);
+            let kept = a.children.iter().filter(|c| has(b, &c.text));
+            let again = b.children.iter().filter(|c| !has(a, &c.text));
+            let back: Vec<&str> = kept.chain(again).map(|c| c.text.as_str()).collect();
+            let was: Vec<&str> = b.children.iter().map(|c| c.text.as_str()).collect();
+            (back != was).then_some(b.text.as_str())
+        })
 }
 
 fn flat(n: &Node) -> String {
@@ -1279,6 +1353,9 @@ pub fn reverse(before: &Tree, after: &Tree) -> Vec<String> {
 /// whose list loses its last entry.
 pub fn reverse_in(dialect: Dialect, before: &Tree, after: &Tree) -> Result<Vec<String>, String> {
     if dialect == Dialect::Cisco {
+        if let Some(list) = out_of_order(before, after) {
+            return Err(format!("the entries of `{list}` are printed without sequence numbers, so one put back goes to the end of the list and not where it stood, where another entry may take its traffic first"));
+        }
         return Ok(reverse_blocks(dialect, before, after));
     }
     let (mut removals, mut insertions) = (Vec::new(), Vec::new());
@@ -2120,6 +2197,46 @@ mod tests {
 
     fn lines(v: &[&str]) -> Vec<String> {
         v.iter().map(|s| s.to_string()).collect()
+    }
+
+    /// The first entry that matches decides. Where the device prints no
+    /// numbers, one taken out and typed again lands at the end: shown as a
+    /// change, and never offered as a way back.
+    #[test]
+    fn an_entry_that_moves_in_an_unnumbered_list_is_shown_and_not_put_back_out_of_place() {
+        let list = |e: &[&str]| {
+            parse(&format!(
+                "ip access-list extended OUT\n {}\n",
+                e.join("\n ")
+            ))
+        };
+        let (deny, web, any) = (
+            "deny ip any host 192.0.2.7",
+            "permit tcp any any eq 443",
+            "permit ip any any",
+        );
+        let before = list(&[deny, web, any]);
+        let typed = lines(&[
+            "ip access-list extended OUT",
+            &format!(" no {deny}"),
+            &format!(" {deny}"),
+        ]);
+        let after = apply_in(Dialect::Cisco, &before, &typed);
+        let shown: Vec<String> = tree_diff(&before, &after)
+            .into_iter()
+            .filter(|d| d.mark != " ")
+            .map(|d| format!("{}{}", d.mark, d.text.trim()))
+            .collect();
+        assert_eq!(shown, [format!("-{deny}"), format!("+{deny}")]);
+        let back = |b: &Tree, a: &Tree| reverse_in(Dialect::Cisco, b, a).is_ok();
+        assert!(!back(&before, &after));
+        assert!(!back(&before, &list(&[web, any])));
+        // The last one goes back where it stood, and so does a numbered one.
+        assert!(back(&before, &list(&[deny, web])));
+        assert!(back(
+            &list(&["10 deny ip any any", "20 permit ip any any"]),
+            &list(&["20 permit ip any any"]),
+        ));
     }
 
     #[test]

@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use corelens_discover::crawl::{crawl, CrawlOptions, ReachMode};
 use corelens_discover::filter::DiscoveryFilter;
-use corelens_discover::hostkeys::HostKeyStore;
+use corelens_discover::hostkeys::{host_id, HostKeyStore};
 use corelens_discover::ssh::{Credentials, Secret, SshOptions};
 use corelens_probe::sweep::parse_cidr;
 use corelens_sim::network::slug;
@@ -185,6 +185,17 @@ async fn crawled_net(
     range: &str,
     reach: ReachMode,
 ) -> (Vec<String>, Vec<String>, Simulator) {
+    crawled_knowing(net, seed, range, reach, |_| HostKeyStore::new()).await
+}
+
+/// [`crawled_net`] with the host keys `known` has for the run's port.
+async fn crawled_knowing(
+    net: &Network,
+    seed: &str,
+    range: &str,
+    reach: ReachMode,
+    known: impl Fn(u16) -> HostKeyStore,
+) -> (Vec<String>, Vec<String>, Simulator) {
     let sim = Simulator::start(net, None, 0).await.unwrap();
     let (tx, mut rx) = mpsc::channel(4096);
     let drain = tokio::spawn(async move { while rx.recv().await.is_some() {} });
@@ -195,7 +206,7 @@ async fn crawled_net(
             reach,
             ..crawl_options(sim.port(), range)
         },
-        Arc::new(std::sync::Mutex::new(HostKeyStore::new())),
+        Arc::new(std::sync::Mutex::new(known(sim.port()))),
         tx,
         CancellationToken::new(),
     )
@@ -306,6 +317,52 @@ async fn a_crawl_through_a_forwarded_port_reaches_the_devices_on_22() {
         first,
         "each on the run's port first, then once without"
     );
+}
+
+/// A device that shows another key than the one remembered when it is
+/// hopped to is sent no login straight from here either; one whose key is
+/// met for the first time is read as ever.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_crawl_does_not_go_round_a_changed_key() {
+    let mut net = network("campus");
+    for d in net
+        .devices
+        .iter_mut()
+        .filter(|d| d.spec.address == "127.31.1.11")
+    {
+        d.spec.hop_key = Some("SHA256:FIXTUREfixtureONE".into());
+    }
+    for (kept, read) in [
+        ("SHA256:FIXTUREfixtureONE", true),
+        ("SHA256:FIXTUREfixtureTWO", false),
+    ] {
+        let (names, failures, sim) = crawled_knowing(
+            &net,
+            "127.31.1.1",
+            "127.31.1.0/24",
+            ReachMode::ThroughParentThenDirect,
+            |port| {
+                HostKeyStore::from_pairs((1..=40).map(|n| {
+                    (
+                        host_id(&format!("127.31.1.11 via 127.31.1.{n}"), port),
+                        kept.to_string(),
+                    )
+                }))
+            },
+        )
+        .await;
+        assert_eq!(
+            names.contains(&"DIST-1".to_string()),
+            read,
+            "{names:?} {failures:?}"
+        );
+        assert_eq!(sim.asked().iter().any(|a| a.device == "DIST-1"), read);
+        assert_eq!(
+            failures.iter().any(|f| f.contains("HostKeyChanged")),
+            !read,
+            "{failures:?}"
+        );
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

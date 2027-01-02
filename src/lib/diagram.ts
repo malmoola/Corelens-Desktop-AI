@@ -826,7 +826,7 @@ function edgeMarkup(
   };
   const bps = bp && data.kind !== 'leader'
     ? blueprintStroke(data, status, endOf(e.source), endOf(e.target), FILE_INK, {
-        own: (data.colorMode === 'fixed' && data.color) || data.drawnCheck === 'unmet' ? lineColourOf(data, sheet.ground) : null,
+        own: (data.colorMode === 'fixed' && data.color) || data.drawnCheck === 'unmet' ? (safeColour(lineColourOf(data, sheet.ground) ?? undefined) ?? null) : null,
         warning: statusColors(sheet.ground).warning,
         kindDash: status === 'down' ? undefined : plain.dash,
       })

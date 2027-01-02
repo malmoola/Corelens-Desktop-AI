@@ -61,6 +61,7 @@ await page.addInitScript(({ p }) => {
       // A locked vault that holds the project's login, where the harness asks for one.
       if (cmd === "unlock_vault") { localStorage.setItem("harness.vault", "open"); return Promise.resolve(null); }
       if (cmd === "vault_status" && localStorage.getItem("harness.vault")) return Promise.resolve({ exists: true, unlocked: localStorage.getItem("harness.vault") === "open", credentials: 1, minimumPassphrase: 12 });
+      if (cmd === "list_credentials" && localStorage.getItem("harness.logins")) return Promise.resolve(JSON.parse(localStorage.getItem("harness.logins")));
       if (cmd === "list_credentials" && localStorage.getItem("harness.vault")) return Promise.resolve([{ id: "cred-site", label: "Site login", kind: localStorage.getItem("harness.vaultKind") ?? "ssh", username: "reader", detail: "", hasSecondSecret: false }]);
       if (cmd === "app_info") return Promise.resolve({ version: "2.30.0", dataDir: "/nowhere", documentVersion: 1 });
       if (cmd === "start_collection") return Promise.resolve(`col-${next++}`);
@@ -780,6 +781,38 @@ await reopen();
     !(await go.isDisabled()) && /Ready to discover/.test(await bar()) && /the login this project keeps is left out/.test((await form.locator('[data-hint="run-kept-left-out"]').textContent().catch(() => "")) ?? ""), await bar());
 }
 await st(() => { localStorage.removeItem("harness.vault"); localStorage.removeItem("harness.vaultKind"); });
+
+// --------------------------------------------- logins kept to chosen devices
+
+// The tick says how many logins the run tries. Those marked Only where
+// chosen are not among them, and the form says so.
+for (const marked of [true, false]) {
+  await st((on) => {
+    localStorage.setItem("harness.vault", "open");
+    const login = (id, label) => ({ id, label, kind: "ssh", username: id, detail: "", hasSecondSecret: false, onlyWhereChosen: on });
+    localStorage.setItem("harness.logins", JSON.stringify([login("cred-site", "Site login"), login("cred-two", "Second login"), login("cred-three", "Third login")]));
+  }, marked);
+  await reopen();
+  await st(() => window.__cvStore.getState().rememberCredential("ssh", "cred-site"));
+  await step("seeds").locator("label", { hasText: "Seed devices" }).locator("input").fill("192.0.2.10");
+  await form.locator('[data-step="advanced"] > summary').click();
+  await settle(page);
+  const said = await step("logins").locator(".cv-cred-project").first().textContent();
+  const held = (await step("logins").locator('[data-hint="logins-held"]').first().textContent({ timeout: 1000 }).catch(() => "")) ?? "";
+  await step("logins").locator(".cv-cred-project input").first().check();
+  await form.locator('[data-region="dry-run"]').click();
+  await settle(page);
+  const dry = (await form.locator(".cv-dry-run").textContent().catch(() => "")) ?? "";
+  if (marked) {
+    check("with the others kept to chosen devices, the tick promises the first login alone", /Start with this project.s saved login — Site login/.test(said), said);
+    check("and the form says the other two are not tried, and where that is changed", /2 other saved logins are marked Only where chosen, so they are not tried\. Change that in Settings/.test(held), held);
+    check("and the dry run lists the first alone", /Site login/.test(dry) && !/Second login|Third login/.test(dry), dry.slice(0, 400));
+  } else {
+    check("unmarked, the tick counts all three and nothing is said to be left out", /Use all 3 of this project.s saved logins — starting with Site login/.test(said) && held === "", `${said} | ${held}`);
+    check("and the dry run lists the others", /Second login/.test(dry) && /Third login/.test(dry), dry.slice(0, 400));
+  }
+}
+await st(() => { localStorage.removeItem("harness.vault"); localStorage.removeItem("harness.logins"); });
 
 // ------------------------------------------------------------- back on the tab after a run
 

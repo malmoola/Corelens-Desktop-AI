@@ -89,6 +89,7 @@ import {
 import { ChromeIcon } from './chromeIcons';
 import { ManagedNote, useAdminPolicy } from './AdminPolicy';
 import { standsForDevice } from '../lib/deviceKind';
+import { loginsInTurn } from '../lib/loginsInTurn';
 
 /** The platforms a collector run can be told its devices are, and the
  *  roles; the hosts too: Linux and Proxmox (`hosts`), ESXi, Windows. */
@@ -1848,7 +1849,7 @@ export function CrawlPanel({
                 // them: the project's default and other logins, then every
                 // other SSH login the project keeps, then the second login typed.
                 const defaults = useStore.getState().doc.credentialDefaults;
-                const ssh = saved.filter((c) => c.kind === 'ssh');
+                const ssh = loginsInTurn(saved, credentialId).inTurn;
                 // Left out with the vault locked, as the run leaves them.
                 const others = vaultUse.leftOut > 0 ? [] : [...new Set([defaults?.ssh, ...(defaults?.sshMore ?? []), ...ssh.map((c) => c.id)])]
                   .filter((id): id is string => !!id && id !== credentialId && ssh.some((c) => c.id === id));

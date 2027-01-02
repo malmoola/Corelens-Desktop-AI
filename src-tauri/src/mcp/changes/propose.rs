@@ -126,6 +126,16 @@ pub fn normalise(platform: Platform, commands: &[String]) -> Result<Vec<String>,
             if w.len() >= 3 && w[0] == "crypto" && w[1] == "key" && w[2] == "zeroize" {
                 return Err(format!("`{}` was refused: removing a key pair asks the device to confirm before the key goes, a question Corelens never answers, so the line would be left waiting on the device. Remove the key by hand.", show::shown(line.trim())));
             }
+            if platform == Platform::CiscoIosXr
+                && l.split_whitespace()
+                    .next()
+                    .is_some_and(|w| w.len() >= 2 && "show".starts_with(w))
+            {
+                return Err(format!("`{}` is not a configuration line: it reads, and a read in configuration mode can be written to a file. Use run_show_command.", show::shown(line.trim())));
+            }
+            if platform == Platform::Junos && platform::typed::piped(line) {
+                return Err(format!("`{}` was refused: what follows a `|` can write a file. Put a value that holds one in quotes, and close every quote.", show::shown(line.trim())));
+            }
             if let Some(why) = lines::refused(platform, line) {
                 return Err(format!(
                     "`{}` is not a configuration line: {why}.",
@@ -348,7 +358,7 @@ pub(super) async fn open_login<'h>(
         chain,
     } = login;
     let place = crate::device_port::place(&address, port);
-    let store = crate::discovery::load_host_keys(host.state)?;
+    let store = crate::mcp::approved_host_keys(host.state)?;
     let logins: Vec<_> = chain.iter().map(|(_, c)| c.clone()).collect();
     for (id, _) in chain.iter().take(1) {
         crate::vault_commands::note_use(host.state, Some(project_id), id, purpose, &place);

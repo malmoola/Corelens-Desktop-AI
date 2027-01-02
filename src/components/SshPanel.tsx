@@ -5,7 +5,7 @@ import { Terminal } from '@xterm/xterm';
 import '@xterm/xterm/css/xterm.css';
 
 import { dockOwnerWindow } from '../lib/dockWindow';
-import { ApiCertificates } from './ApiCertificates';
+import { ApiCertificates, WINDOWS_ONLY } from './ApiCertificates';
 import { t } from '../i18n';
 import { Colouriser } from '../lib/colourise';
 import { CONSOLE_SPEEDS, portOption } from '../lib/consolePort';
@@ -68,7 +68,7 @@ async function reconnect(held: Held) {
     });
     return;
   }
-  if (!tab.credentialId && !tab.console && !tab.telnet && !(tab.server && tab.nodeId)) return;
+  if (!tab.credentialId && !tab.anySaved && !tab.console && !tab.telnet && !(tab.server && tab.nodeId)) return;
   held.reconnecting = true;
   // The port typed for it, else the one its device keeps now: a port put
   // right on the device is the one a session opened again dials.
@@ -88,7 +88,7 @@ async function reconnect(held: Held) {
       ? await ipc.serverOpen(tab.nodeId, { cols: held.term.cols, rows: held.term.rows }, { keepaliveSeconds, keepAwake })
       : tab.telnet
       ? await ipc.telnetOpen(tab.address, tab.credentialId, { cols: held.term.cols, rows: held.term.rows }, keepaliveSeconds, keepAwake, tab.nodeId, port)
-      : await ipc.sshOpen(tab.address, tab.credentialId, { cols: held.term.cols, rows: held.term.rows }, port, keepaliveSeconds, tab.via?.address, keepAwake, tab.nodeId, undefined, tab.via?.port);
+      : await ipc.sshOpen(tab.address, tab.credentialId, { cols: held.term.cols, rows: held.term.rows }, port, keepaliveSeconds, tab.via?.address, keepAwake, tab.nodeId, undefined, tab.via?.port, tab.anySaved);
     // The tab was closed, or its project was, while the device was letting
     // it in. Nothing is left to show the session in, so it is ended: it
     // used to stay logged in with no tab, kept awake and written to a
@@ -236,7 +236,7 @@ export function SshPanel({ kind = 'ssh' }: { kind?: 'ssh' | 'console' }) {
   }, [connectRequest, kind]);
   // A Windows server met for the first time is approved where it was asked for.
   const said = useStore((s) => s.statusMessage);
-  const approvals = kind === 'ssh' ? <ApiCertificates only="windows" watch={said} /> : null;
+  const approvals = kind === 'ssh' ? <ApiCertificates only={WINDOWS_ONLY} watch={said} /> : null;
   const connectForm = isDesktop && kind === 'ssh' ? <SshConnect onDone={() => setConnectOpen(false)} /> : null;
 
   // The console: the ports last listed, and one picked by hand ('' is

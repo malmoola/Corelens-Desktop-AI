@@ -218,7 +218,7 @@ fn rules() -> &'static (Vec<Rule>, RegexSet) {
             plain(r"(?:^|\s)((?:authentication-mode|privacy-mode)(?: [a-z0-9-]+)?(?: \d+)? (?:cipher|simple|plain)) (?P<v>\S+)"),
             plain(r"(?:^|\s)((?:shared-key|pass-phrase|key (?:authentication|accounting))(?: (?:cipher|simple))?) (?P<v>\S+)"),
             // MikroTik RouterOS: `name=value` on a command line.
-            plain(r#"(?i)(?:^|\s)((?:password|secret|passphrase|wpa-pre-shared-key|wpa2-pre-shared-key|pre-shared-key|authentication-password|encryption-password|private-key|psk)=)(?P<v>"[^"]*"|\S+)"#),
+            plain(r#"(?i)(?:^|\s)([\w.-]*(?:password|secret|passphrase|pre-?shared-key|private-key|psk)=)(?P<v>"[^"]*"|\S+)"#),
             // A UniFi switch's `mca-dump`: the guest portal's token.
             plain(r#"("guest_token": ")(?P<v>[^"]*)(")"#),
         ];
@@ -467,6 +467,14 @@ pub fn scrub_with(text: &str, mark: Marker) -> String {
     blocks.extend(routeros_community_values(&out));
     blocks.extend(community_table_values(&out));
     blocks.sort_by_key(|r| r.start);
+    // Two readers may name one value, or parts of it: it is taken out once.
+    blocks.dedup_by(|next, kept| {
+        let meet = next.start < kept.end;
+        if meet {
+            kept.end = kept.end.max(next.end);
+        }
+        meet
+    });
     // From the last to the first, so the places still to do stay put.
     for value in blocks.into_iter().rev() {
         let m = mark(&out[..value.start], &out[value.clone()]);
@@ -629,30 +637,46 @@ fn junos_community_values(text: &str) -> Vec<Range<usize>> {
 
 /// Where a table of communities holds them: the first word of each row
 /// under a heading that begins with `Community` (`show snmp` on NX-OS,
-/// `show snmp-server` on ArubaOS-Switch), to the next empty line.
+/// `show snmp-server` on ArubaOS-Switch), to the next empty line or the
+/// first that is not laid out as a row: one word, or a word with the second
+/// column under its heading or after a gap. A word as long as the column is
+/// wide leaves one space.
 fn community_table_values(text: &str) -> Vec<Range<usize>> {
     static RE: OnceLock<Regex> = OnceLock::new();
     let heading = RE.get_or_init(|| {
         Regex::new(r"(?i)^\s*community(?: name| string)?\s{2,}.*\b(?:group|access|view|context|acl|type|status)\b").expect("a fixed regex")
     });
     let mut found = Vec::new();
-    let mut inside = false;
+    // Where the second column begins, while in a table.
+    let mut second: Option<usize> = None;
     let mut at = 0usize;
     for line in text.split_inclusive('\n') {
         let start = at;
         at += line.len();
         let body = line.trim_end();
+        let indent = body.len() - body.trim_start().len();
         if heading.is_match(body) {
-            inside = true;
+            // Past the last gap of two inside the first heading's words.
+            let gap = body[indent..].find("  ").map_or(body.len(), |g| indent + g);
+            let rest = &body[gap..];
+            second = Some(gap + rest.len() - rest.trim_start().len());
             continue;
         }
+        let Some(column) = second else { continue };
         let Some(word) = body.split_whitespace().next() else {
-            inside = false;
+            second = None;
             continue;
         };
-        if inside && !not_a_value(word) {
-            let from = start + (body.len() - body.trim_start().len());
-            found.push(from..from + word.len());
+        let end = indent + word.len();
+        let gap = body[end..].len() - body[end..].trim_start().len();
+        let row =
+            end == body.len() || gap >= 2 || body[end..].starts_with('\t') || end + gap >= column;
+        if !row {
+            second = None;
+            continue;
+        }
+        if !not_a_value(word) {
+            found.push(start + indent..start + end);
         }
     }
     found
@@ -740,6 +764,49 @@ pub fn looks_clean(text: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_table_of_communities_ends_where_its_rows_do() {
+        let nxos = "Community            Group / Access      context    acl_filter\n---------            --------------      -------    ----------\nEXAMPLE-VALUE-A      network-operator\nEXAMPLE-VALUE-LONGER-THAN-ITS-COLUMN network-admin\nEXAMPLE-VALUE-ALONE\nsw1# show running-config\nsnmp-server location Hall 4\ninterface Ethernet1/1\n  description uplink\n";
+        let out = scrub(nxos);
+        assert!(!out.contains("EXAMPLE-VALUE"), "{out}");
+        for kept in [
+            "sw1# show running-config",
+            "snmp-server location Hall 4",
+            "interface Ethernet1/1",
+            "  description uplink",
+        ] {
+            assert!(out.contains(kept), "{kept}: {out}");
+        }
+        let aruba = " Community Name       MIB View Write Access\n -------------------- -------- ------------\n EXAMPLE-VALUE        Operator Restricted\n\nhostname x\n";
+        let out = scrub(aruba);
+        assert!(!out.contains("EXAMPLE-VALUE"), "{out}");
+        assert!(out.contains("hostname x"), "{out}");
+    }
+
+    /// One value two readers name is taken out once, whatever part of it
+    /// each of them names.
+    #[test]
+    fn values_named_twice_do_not_trip_the_scrub() {
+        for text in [
+            "/snmp community\nCommunity      Access\nname=EXAMPLE-VALUE      ro\n",
+            "/snmp community\nCommunity      Access\nadd name=\"EXAMPLE-VALUE é\"      ro\n",
+        ] {
+            let out = scrub(text);
+            assert!(!out.contains("EXAMPLE-VALUE"), "{out}");
+        }
+    }
+
+    #[test]
+    fn a_routeros_secret_under_any_of_its_names_is_masked() {
+        for l in [
+            "add interface=wg1 preshared-key=\"EXAMPLE-VALUE\" public-key=abc",
+            "add name=l2tp1 ipsec-secret=EXAMPLE-VALUE",
+            "set wifi1 security.passphrase=EXAMPLE-VALUE",
+        ] {
+            assert!(!scrub(l).contains("EXAMPLE-VALUE"), "{l}");
+        }
+    }
 
     /// Every kind the spec names, and each vendor's spelling. The values are
     /// obviously fake — a test fixture is never a plausible credential.

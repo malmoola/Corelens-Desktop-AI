@@ -3364,7 +3364,22 @@ export type ManagerConnectionTest = {
 };
 
 /** A device API's certificate that waits for the person's approval. */
-export type WaitingCertificate = { kind: 'api' | 'windows'; host: string; port: number; certificate: ManagerCertificate };
+/** One firewall to ask whether it runs the newest release. */
+export type ReleaseAsk = { target: string; vendor: 'fortios' | 'panos' };
+type ListedRelease = { maturity: 'mature' | 'feature' | null };
+/** What a firewall's own list of releases says about the one it runs. */
+export type ReleaseChecked = {
+  device: string;
+  address: string;
+  vendor: ReleaseAsk['vendor'];
+  running: string;
+  standing: { kind: 'current' | 'behind' | 'ahead'; listed: ListedRelease } | { kind: 'noAnswer' };
+  newest: string | null;
+  next: string | null;
+  listAgeS: number | null;
+  checkedMs: number;
+};
+export type WaitingCertificate = { kind: 'api' | 'windows' | 'ssh'; host: string; port: number; certificate: ManagerCertificate };
 
 export type CredentialSummary = {
   id: string;
@@ -3375,6 +3390,8 @@ export type CredentialSummary = {
   hasSecondSecret: boolean;
   /** Kept for every project of the open project's workspace, not this project alone. */
   forWorkspace?: boolean;
+  /** Offered only to the devices it was chosen for, never tried in turn. */
+  onlyWhereChosen?: boolean;
 };
 
 /* ── Meraki. What the Dashboard answers with, as Rust hands it
@@ -4271,10 +4288,12 @@ export const ipc = {
     return out;
   },
 
-  /** Opens a device attachment (documents only), or its folder. */
-  async openAttachment(path: string, reveal: boolean): Promise<void> {
+  /** Opens a device attachment (documents only), or its folder. A path on
+   *  another computer is not touched without `network`: that computer's
+   *  name comes back, to ask about. Called through `openFile`. */
+  async openAttachment(path: string, reveal: boolean, network: boolean): Promise<string | null> {
     if (!isDesktop) throw new BackendUnavailable('Opening a file');
-    return invoke('open_attachment', { path, reveal });
+    return invoke('open_attachment', { path, reveal, network });
   },
   /** A file to attach, chosen with the system dialog. */
   async chooseAttachment(): Promise<string | null> {
@@ -5328,6 +5347,9 @@ export const ipc = {
     /** The neighbour's own SSH port, for a session through it; `port` is
      *  the device's. */
     viaPort?: number,
+    /** The device has no login of its own: every SSH login the project
+     *  keeps is tried in turn, `credentialId` first where one is named. */
+    anySaved?: boolean,
   ) {
     if (!isDesktop) throw new BackendUnavailable('An SSH session');
     return invoke<string>('ssh_open', {
@@ -5339,6 +5361,7 @@ export const ipc = {
       // Left out, not null, when the session is direct.
       ...(via ? { via, ...(viaPort ? { viaPort } : {}) } : {}),
       ...(deviceId ? { deviceId } : {}),
+      ...(anySaved && !login ? { anySaved } : {}),
     });
   },
   /** Opens a telnet session on a device and returns the session's id. With
@@ -5657,6 +5680,20 @@ export const ipc = {
   deleteCredential(id: string) {
     return invoke<void>('delete_credential', { id });
   },
+
+  /** Offers a login only where it was chosen, or in turn again. */
+  credentialOnlyWhereChosen(id: string, only: boolean) {
+    return invoke<void>('credential_only_where_chosen', { id, only });
+  },
+  /** How many logins saved before new ones were kept to chosen devices are
+   *  still tried in turn; none once the notice about them was answered. */
+  credentialsTriedInTurn() {
+    return invoke<number>('credentials_tried_in_turn');
+  },
+  /** Answers that notice: every one kept to chosen devices, or none. */
+  credentialsTriedInTurnSettle(only: boolean) {
+    return invoke<void>('credentials_tried_in_turn_settle', { only });
+  },
   /** Where saved credentials were offered, newest first. Local only.
    *  With `workspace`, the open project's workspace's log: every use of
    *  its logins, from any of its projects or from none. */
@@ -5842,6 +5879,15 @@ export const ipc = {
 
   /** Certificates of device APIs met for the first time, which no login is
    *  sent to until the person approves them. */
+  /** What the last release checks of the open project found; asks no device. */
+  releaseChecks() {
+    return isDesktop ? invoke<ReleaseChecked[]>('release_checks') : Promise.resolve([]);
+  },
+  /** Asks each device whether there is a newer release for it. Gives back those that could not be asked. */
+  releaseCheck(asks: ReleaseAsk[]) {
+    return invoke<{ target: string; why: string }[]>('release_check', { asks });
+  },
+
   apiCertificatesWaiting() {
     return isDesktop ? invoke<WaitingCertificate[]>('api_certificates_waiting') : Promise.resolve([]);
   },

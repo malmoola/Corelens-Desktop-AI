@@ -309,6 +309,73 @@ async fn a_hop_goes_to_the_runs_port_or_says_it_did_not() {
     rust.quit().await;
 }
 
+/// The key a device shows when it is hopped to is kept with the others, and
+/// another one shown in a later run ends the hop before its password, with
+/// no login straight from here after it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_hop_is_held_to_the_key_met_before() {
+    use corelens_discover::hostkeys::HostKeyStore;
+    use std::sync::{Arc, Mutex};
+    const SHOWN: &str = "SHA256:FIXTUREfixtureONE";
+    let mut net = campus(&[]);
+    let acc = address(&net, "ACC-1");
+    for d in net.devices.iter_mut().filter(|d| d.spec.address == acc) {
+        d.spec.hop_key = Some(SHOWN.into());
+    }
+    let sim = Simulator::start(&net, None, 0).await.unwrap();
+    let catalogs = catalogs();
+    let target = Target {
+        host: acc.clone(),
+        port: sim.port(),
+        via: chain(&net, sim.port(), &acc, None),
+        ..Default::default()
+    };
+    let run_with = |kept: Arc<Mutex<HostKeyStore>>| {
+        let (catalogs, target, auth) = (&catalogs, &target, auth(&net));
+        async move {
+            // An engine of its own each time, as each run has.
+            let mut rust = RustStart::new(repo().join("resources/templates/ntc"))
+                .with_host_keys(kept)
+                .start()
+                .await
+                .unwrap();
+            let options = RunOptions::default();
+            let run = collect_device(&mut rust, catalogs, target, &auth, &options, &Quiet).await;
+            rust.quit().await;
+            run
+        }
+    };
+
+    let kept = Arc::new(Mutex::new(HostKeyStore::new()));
+    let run = run_with(Arc::clone(&kept)).await;
+    assert_eq!(run.failure, None, "{:?}", run.log);
+    let met: Vec<(String, String)> = kept
+        .lock()
+        .unwrap()
+        .entries()
+        .map(|(name, key)| (name.to_string(), key.to_string()))
+        .collect();
+    assert!(
+        matches!(met.as_slice(), [(name, key)] if name.starts_with(&format!("{acc} via ")) && key == SHOWN),
+        "{met:?}"
+    );
+    // The same key again is the same device.
+    let run = run_with(kept).await;
+    assert_eq!(run.failure, None, "{:?}", run.log);
+
+    // Remembered with another key, it is not the device it was.
+    let before = sim.asked().len();
+    let other = met
+        .into_iter()
+        .map(|(name, _)| (name, "SHA256:FIXTUREfixtureTWO".to_string()));
+    let run = run_with(Arc::new(Mutex::new(HostKeyStore::from_pairs(other)))).await;
+    assert_eq!(run.failure.as_deref(), Some("host_key"), "{:?}", run.log);
+    assert!(
+        !sim.asked()[before..].iter().any(|a| a.device == "ACC-1"),
+        "nothing was typed on it"
+    );
+}
+
 /// The first device answers on a forwarded port and the ones behind it on
 /// 22: each hop that finds nothing on the run's port goes to 22, and the
 /// device's log says so.

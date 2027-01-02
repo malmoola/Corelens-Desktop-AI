@@ -124,7 +124,7 @@ await page.addInitScript(({ p }) => {
       if (cmd === "list_projects") return Promise.resolve([meta]);
       if (cmd === "load_project") return Promise.resolve({ meta, document_version: p.documentVersion, document: p.document });
       if (cmd === "vault_status") return Promise.resolve({ exists: true, unlocked: true, credentials: 1, minimumPassphrase: 12, keptInKeychain: true });
-      if (cmd === "list_credentials") return Promise.resolve([{ id: "cred-1", label: "Lab", kind: "ssh", username: "ops", detail: "", hasSecondSecret: false }]);
+      if (cmd === "list_credentials") return Promise.resolve(window.__noLogins ? [] : [{ id: "cred-1", label: "Lab", kind: "ssh", username: "ops", detail: "", hasSecondSecret: false }]);
       if (cmd === "ssh_open") {
         window.__opened.push(args);
         if (args.address === "192.0.2.99") return Promise.reject("192.0.2.99 did not answer within 8s");
@@ -222,6 +222,7 @@ check("a device with no address says so instead of timing out",
   /no address/i.test(await message()), await message());
 check("and nothing was sent", (await st(() => window.__opened)).length === 0);
 
+await st(() => { window.__noLogins = true; });
 await rightClick("NO-LOGIN");
 await (await menuItem("SSH to this device")).click();
 await settle(page);
@@ -252,6 +253,19 @@ await page.locator(".cv-ssh-tab", { hasText: "NO-LOGIN" }).locator(".cv-ssh-clos
 await settle(page);
 await st(() => window.__resetSessions());
 
+// With a login saved, though none is the project's or the device's own, the
+// saved ones are tried in turn.
+await st(() => { window.__noLogins = false; });
+await rightClick("NO-LOGIN");
+await (await menuItem("SSH to this device")).click();
+await settle(page);
+const anyOpen = await st(() => window.__opened);
+check("a device with no login of its own is tried with the saved ones, none of them named", anyOpen.length === 1 &&
+  anyOpen[0].address === "192.0.2.12" && anyOpen[0].anySaved === true && !anyOpen[0].credentialId && !anyOpen[0].login, JSON.stringify(anyOpen[0]));
+await page.locator(".cv-ssh-tab", { hasText: "NO-LOGIN" }).locator(".cv-ssh-close").click();
+await settle(page);
+await st(() => window.__resetSessions());
+
 // ------------------------------------------------ inheriting one
 
 // The project now has a login of its own, which is what a device with none
@@ -263,8 +277,8 @@ await rightClick("NO-LOGIN");
 await (await menuItem("SSH to this device")).click();
 await settle(page);
 const inherited = await st(() => window.__opened);
-check("a device with no login of its own uses the project's", inherited.length === 1 &&
-  inherited[0].address === "192.0.2.12" && inherited[0].credentialId === "cred-1", JSON.stringify(inherited[0]));
+check("a device with no login of its own starts with the project's and is tried with the others", inherited.length === 1 &&
+  inherited[0].address === "192.0.2.12" && inherited[0].credentialId === "cred-1" && inherited[0].anySaved === true, JSON.stringify(inherited[0]));
 // Back to a clean slate for the checks below, which count sessions.
 await page.locator(".cv-ssh-tab", { hasText: "NO-LOGIN" }).locator(".cv-ssh-close").click();
 await settle(page);

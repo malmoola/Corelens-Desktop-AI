@@ -86,8 +86,22 @@ impl Auth {
     }
 }
 
-/// A cloud-delivered FMC's sign-in: its API token, and the domain it names
-/// first (the global one).
+/// A client for the cloud-delivered FMC at `host`, one of
+/// [`super::fmc_troubleshoot::CDFMC_HOSTS`]. Cisco's published definition of
+/// its API (1.17.0) serves every path there, those that change something
+/// among them, under [`super::fmc_troubleshoot::CDFMC_BASE`].
+pub fn cloud_client(host: &str, timeout_s: u64) -> Result<ApiClient, ApiError> {
+    let host = super::cdfmc_host(host).ok_or_else(|| {
+        ApiError::Transport(format!(
+            "{host} is not one of Cisco's hosts for the cloud-delivered FMC"
+        ))
+    })?;
+    Ok(ApiClient::new(host, super::PinPolicy::PublicCa, timeout_s)?
+        .under(super::fmc_troubleshoot::CDFMC_BASE))
+}
+
+/// A cloud-delivered FMC's sign-in: its API token, and its global domain,
+/// or the first it names where none is called that, as for a read.
 pub async fn cloud_auth(client: &ApiClient, token: &str) -> Result<Auth, ApiError> {
     let probe = Auth::Bearer {
         token: token.to_string(),
@@ -99,10 +113,19 @@ pub async fn cloud_auth(client: &ApiClient, token: &str) -> Result<Auth, ApiErro
         &client.url("/api/fmc_platform/v1/info/domain"),
     )
     .await?;
-    let domain = body
-        .pointer("/items/0/uuid")
+    let items = body
+        .get("items")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let name = |d: &Value| d.get("name").and_then(Value::as_str).map(str::to_string);
+    let domain = items
+        .iter()
+        .find(|d| name(d).is_some_and(|n| n.eq_ignore_ascii_case("Global")))
+        .or_else(|| items.first())
+        .and_then(|d| d.get("uuid"))
         .and_then(Value::as_str)
-        .filter(|d| !d.is_empty())
+        .filter(|d| plain_id(d))
         .ok_or_else(|| ApiError::Auth("the cloud-delivered FMC named no domain".into()))?
         .to_string();
     Ok(Auth::Bearer {
@@ -461,5 +484,51 @@ pub async fn deploy_polling(
                 nothing_pending: false,
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const DOMAIN: &str = "e276abec-e0f2-11e3-8169-6d9ed49b625f";
+
+    fn cloud() -> Auth {
+        Auth::Bearer {
+            token: "not-a-token".into(),
+            domain: DOMAIN.into(),
+        }
+    }
+
+    #[test]
+    fn a_change_to_the_cloud_delivered_fmc_goes_where_cisco_serves_it() {
+        let want = format!("https://api.us.security.cisco.com/firewall/v1/cdfmc/api/fmc_config/v1/domain/{DOMAIN}/object/networks");
+        for host in ["us", "api.us.security.cisco.com"] {
+            let client = cloud_client(host, 5).unwrap();
+            for path in [
+                "/object/networks",
+                "/api/fmc_config/v1/domain/{domainUUID}/object/networks",
+            ] {
+                assert_eq!(url_for(&client, &cloud(), path).unwrap(), want);
+            }
+            assert_eq!(
+                client.url("/api/fmc_platform/v1/info/domain"),
+                "https://api.us.security.cisco.com/firewall/v1/cdfmc/api/fmc_platform/v1/info/domain"
+            );
+        }
+        // No other host is sent the token.
+        for other in [
+            "fmc.example.test",
+            "tenant.app.us.example.test",
+            "api.us.security.cisco.com.example.test",
+            "",
+        ] {
+            assert!(cloud_client(other, 5).is_err(), "{other}");
+        }
+        // An FMC of one's own is served at its root.
+        let own = ApiClient::new("192.0.2.9", super::super::PinPolicy::PublicCa, 5).unwrap();
+        assert!(url_for(&own, &cloud(), "/object/networks")
+            .unwrap()
+            .starts_with("https://192.0.2.9/api/fmc_config/v1/domain/"));
     }
 }

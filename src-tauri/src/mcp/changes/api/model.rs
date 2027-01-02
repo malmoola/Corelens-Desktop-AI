@@ -104,7 +104,7 @@ impl ApiStep {
         };
         ["/accessrules", "/prefilterrules", "/manualnatrules"]
             .iter()
-            .any(|l| list.ends_with(l))
+            .any(|l| list.ends_with(l) || p.ends_with(l))
     }
 
     /// The read kept before this step, if any.

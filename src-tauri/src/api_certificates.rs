@@ -1,7 +1,8 @@
 //! What was met for the first time and waits for the person before a login
 //! is sent: the certificates of device APIs (and of an on-premises FMC a
-//! collection or a change goes through), and the SSH host keys of machines a
-//! Windows login would go to.
+//! collection or a change goes through), the SSH host keys of machines a
+//! Windows login would go to, and those of devices an assistant would sign
+//! in to.
 //!
 //! A device's API is sent a login only once its certificate is approved.
 //! Where one is met that nobody has approved, the handshake fails, nothing
@@ -33,7 +34,8 @@ const MOST: i64 = 500;
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WaitingCertificate {
-    /// `api`, a certificate, or `windows`, an SSH host key.
+    /// `api`, a certificate; `windows`, the SSH host key of a Windows
+    /// server; or `ssh`, that of a device.
     pub kind: &'static str,
     /// The address whose API showed it.
     pub host: String,
@@ -112,6 +114,28 @@ pub(crate) fn wait_for_server(
     );
 }
 
+/// Keeps the SSH host key of a device for the person to look at.
+pub(crate) fn wait_for_device(
+    state: &AppState,
+    project: &str,
+    address: &str,
+    port: u16,
+    key: &str,
+) {
+    wait_for(
+        state,
+        project,
+        &AwaitsApproval {
+            host: address.to_string(),
+            port,
+            certificate: CertInfo {
+                fingerprint: key.to_string(),
+                ..CertInfo::default()
+            },
+        },
+    );
+}
+
 fn keep(conn: &Connection, project: &str, w: &AwaitsApproval) -> rusqlite::Result<()> {
     table(conn)?;
     let c = &w.certificate;
@@ -156,14 +180,18 @@ fn list(conn: &Connection, project: &str) -> rusqlite::Result<Vec<WaitingCertifi
     )?;
     let rows = stmt.query_map(params![project], |r| {
         let id: String = r.get(0)?;
-        let (kind, rest) = match id.strip_prefix(WINDOWS_PREFIX) {
-            Some(rest) => ("windows", rest),
-            None => ("api", id.strip_prefix(TLS_PREFIX).unwrap_or(&id)),
+        let (kind, rest) = if let Some(rest) = id.strip_prefix(WINDOWS_PREFIX) {
+            ("windows", rest)
+        } else if let Some(rest) = id.strip_prefix(TLS_PREFIX) {
+            ("api", rest)
+        } else {
+            ("ssh", id.as_str())
         };
+        let usual = if kind == "api" { 443 } else { 22 };
         let (host, port) = rest
             .rsplit_once(':')
-            .map(|(h, p)| (h.to_string(), p.parse().unwrap_or(443)))
-            .unwrap_or((rest.to_string(), 443));
+            .map(|(h, p)| (h.to_string(), p.parse().unwrap_or(usual)))
+            .unwrap_or((rest.to_string(), usual));
         Ok(WaitingCertificate {
             kind,
             host,
@@ -208,6 +236,7 @@ pub fn api_certificate_decide(
     let prefix = match kind.as_str() {
         "api" => TLS_PREFIX,
         "windows" => WINDOWS_PREFIX,
+        "ssh" => "",
         _ => return Err("That is not something that waits for an approval.".into()),
     };
     decide(&conn, &project, prefix, &host, port, &fingerprint, approve)
@@ -260,6 +289,25 @@ fn decide(
     Ok(())
 }
 
+/// What waits approved as the window does it, by the kind it is listed as,
+/// for other modules' tests.
+#[cfg(test)]
+pub(crate) fn approve_waiting_for_tests(
+    state: &AppState,
+    project: &str,
+    kind: &str,
+    address: &str,
+    port: u16,
+    key: &str,
+) {
+    let conn = state.db.lock().unwrap();
+    let waiting = list(&conn, project).unwrap();
+    assert_eq!(waiting.len(), 1, "{waiting:?}");
+    assert_eq!(waiting[0].kind, kind);
+    let prefix = if kind == "ssh" { "" } else { WINDOWS_PREFIX };
+    decide(&conn, project, prefix, address, port, key, true).unwrap();
+}
+
 /// A server's key approved as the window does it, for other modules' tests.
 #[cfg(test)]
 pub(crate) fn approve_for_tests(
@@ -294,6 +342,33 @@ mod tests {
                 ..Default::default()
             },
         }
+    }
+
+    /// A device's own key waits beside the others and, approved, is the one
+    /// every session with it is held to.
+    #[test]
+    fn a_device_s_ssh_key_is_kept_as_its_own_once_approved() {
+        let conn = db();
+        let key = "SHA256:abc";
+        let waits = AwaitsApproval {
+            host: "192.0.2.20".into(),
+            port: 22,
+            certificate: CertInfo {
+                fingerprint: key.into(),
+                ..Default::default()
+            },
+        };
+        keep(&conn, "p1", &waits).unwrap();
+        let shown = list(&conn, "p1").unwrap();
+        assert_eq!(
+            (shown[0].kind, shown[0].host.as_str(), shown[0].port),
+            ("ssh", "192.0.2.20", 22)
+        );
+        decide(&conn, "p1", "", "192.0.2.20", 22, key, true).unwrap();
+        assert_eq!(
+            crate::db::all_host_keys(&conn, "p1").unwrap(),
+            [("192.0.2.20:22".to_string(), key.to_string())]
+        );
     }
 
     /// Only the fingerprint the person was shown is kept, only in their

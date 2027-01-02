@@ -8,7 +8,7 @@ import { fillDeviceInfo } from '../lib/deviceInfo';
 import { choosePort, shortPort } from '../lib/consolePort';
 import { drawnAt, loginPort, ownPort, USUAL_PORT } from '../lib/devicePort';
 import { knownDevices } from '../lib/deviceNames';
-import { planSsh, sshAddress, sshLabel } from '../lib/sshLaunch';
+import { planSsh, sshAddress, sshLabel, type SshPlan } from '../lib/sshLaunch';
 import { MAX_SSH_AT_ONCE, sshBatch, type PickedDevice } from '../lib/selectionActions';
 import { t } from '../i18n';
 import { useStore } from '../state/store';
@@ -31,7 +31,7 @@ function showOpened(tab: SshTab) {
   }
   const { id, ...opened } = tab;
   // What the ended session was opened as goes with it.
-  const none = { nodeId: undefined, credentialId: undefined, typed: undefined, via: undefined, port: undefined, portTyped: undefined, telnet: undefined, server: undefined, device: undefined };
+  const none = { nodeId: undefined, credentialId: undefined, anySaved: undefined, typed: undefined, via: undefined, port: undefined, portTyped: undefined, telnet: undefined, server: undefined, device: undefined };
   reopenIn(ended.id, id, { ...none, ...opened });
 }
 
@@ -64,8 +64,17 @@ export function drawnDeviceFor(host: string, port: number | undefined, telnet: b
   return one.length === 1 ? { id: one[0]!.id, data: one[0]!.data as DeviceNodeData } : undefined;
 }
 
+/** A session that starts from no named login: each saved one is tried. */
+type AnySaved = Omit<Extract<SshPlan, { ok: true }>, 'credentialId'> & { credentialId: undefined };
+
+/** Whether the project keeps an SSH login at all. */
+const keepsSshLogin = () => ipc.listCredentials().then((all) => all.some((c) => c.kind === 'ssh')).catch(() => false);
+
 /**
  * Opens a shell on a device and puts its tab in front.
+ *
+ * A device with no login of its own is offered every SSH login the project
+ * keeps, in turn, from the project's default.
  *
  * The two ways this fails before anything is sent — no address, no credential
  * of its own — are decided by `planSsh` and reported as themselves. A timeout
@@ -79,7 +88,12 @@ export function drawnDeviceFor(host: string, port: number | undefined, telnet: b
 export async function openSsh(nodeId: string, data: DeviceNodeData, via?: { address: string; label: string; port?: number }): Promise<boolean> {
   const store = useStore.getState();
   // The project's login is what a device with none of its own uses.
-  const plan = planSsh(data, store.doc.credentialDefaults?.ssh);
+  let plan: SshPlan | AnySaved = planSsh(data, store.doc.credentialDefaults?.ssh);
+  // With none of its own and none for the project, the saved ones are tried.
+  if (!plan.ok && plan.reason === 'noCredential' && !via && await keepsSshLogin()) {
+    const own = ownPort(data);
+    plan = { ok: true, address: sshAddress(data), credentialId: undefined, label: sshLabel(data), inherited: true, ...(own ? { port: own } : {}) };
+  }
   if (!plan.ok) {
     // With no login saved for it, the device's address goes to the Connect
     // form, where its user name and password are typed for this session.
@@ -93,6 +107,7 @@ export async function openSsh(nodeId: string, data: DeviceNodeData, via?: { addr
     store.setStatusMessage(t(plan.reason === 'noAddress' ? 'ssh.noAddress' : 'ssh.noCredential'));
     return false;
   }
+  const anySaved = plan.inherited && !via;
   store.setStatusMessage(via ? t('ssh.openingThrough', { name: plan.label, via: via.label }) : t('ssh.opening', { name: plan.label }));
   store.requestPanelTab('ssh');
   // The panel's own event listener turns each login stage into the
@@ -103,7 +118,7 @@ export async function openSsh(nodeId: string, data: DeviceNodeData, via?: { addr
     // one as soon as it has been laid out.
     const { keepaliveSeconds, keepAwake, logByDefault } = store.settings.terminal;
     const project = store.meta?.id;
-    const id = await ipc.sshOpen(plan.address, plan.credentialId, { cols: 120, rows: 30 }, plan.port, keepaliveSeconds, via?.address, keepAwake, nodeId, undefined, via?.port);
+    const id = await ipc.sshOpen(plan.address, plan.credentialId, { cols: 120, rows: 30 }, plan.port, keepaliveSeconds, via?.address, keepAwake, nodeId, undefined, via?.port, anySaved);
     // The login can take as long as a push takes to be approved. A project
     // closed meanwhile has no tab for it to open in: the session is closed,
     // where it used to stay logged in under whatever was opened next.
@@ -112,7 +127,7 @@ export async function openSsh(nodeId: string, data: DeviceNodeData, via?: { addr
       await ipc.sshClose(id).catch(() => undefined);
       return false;
     }
-    showOpened({ id, address: plan.address, label: plan.label, nodeId, status: 'open', credentialId: plan.credentialId, ...(plan.port ? { port: plan.port } : {}), ...(via ? { via } : {}) });
+    showOpened({ id, address: plan.address, label: plan.label, nodeId, status: 'open', ...(plan.credentialId ? { credentialId: plan.credentialId } : {}), ...(anySaved ? { anySaved } : {}), ...(plan.port ? { port: plan.port } : {}), ...(via ? { via } : {}) });
     useStore.getState().setStatusMessage(null);
     // Logging every session without being asked each time.
     const folder = useStore.getState().settings.backupFolder;

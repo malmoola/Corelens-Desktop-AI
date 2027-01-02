@@ -1,4 +1,8 @@
 [
+  { "command": "request system software info preferred", "verdict": "ok" },
+  { "command": "request system software info preferred x", "verdict": "first word is not a read verb" },
+  { "command": "request system software install version 10.2.18-h9", "verdict": "first word is not a read verb" },
+  { "command": "diagnose fdsm image-upgrade-matrix", "verdict": "ok" },
   { "command": "show version", "verdict": "ok" },
   { "command": "show running-config", "verdict": "ok" },
   { "command": "show ip policy", "verdict": "ok" },

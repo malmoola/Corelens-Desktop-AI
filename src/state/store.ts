@@ -264,6 +264,8 @@ export interface SshTab {
   /** The saved login it was opened with — its id, never a secret —
    *  so an ended session can be opened again from its own tab. */
   credentialId?: string;
+  /** Opened on a device with no login of its own: every saved one is tried. */
+  anySaved?: boolean;
   /** It was opened with a login typed in the Connect form. Only that it
    *  was: nothing of the login is kept, so opening it again means typing
    *  the login again. */

@@ -768,6 +768,20 @@ fn verify_loaded(text: &str, pinned: &[String]) -> Result<(AuditCheck, Connectio
                     params![chain, seq, int("atMs")?, s("kind")?, project_id, s("actor")?, s("bodyHash")?, s("prevHash")?, s("hash")?],
                 )
                 .map_err(|_| format!("line {n} is a second record {seq} of {chain}"))?;
+                // A record says one thing of its body. With a second beside it
+                // only one would be checked, and a reader could take the other.
+                let said = ["body", "bodyText", "redactedBody", "withheld", "erased"]
+                    .iter()
+                    .filter(|k| {
+                        v.get(**k)
+                            .is_some_and(|b| !b.is_null() && *b != json!(false))
+                    })
+                    .count();
+                if said > 1 {
+                    return Err(format!(
+                        "line {n} gives the body of its record more than once"
+                    ));
+                }
                 let mark = match (v.get("erased"), v.get("withheld"), v.get("redactedBody")) {
                     (Some(Value::String(_)), _, _) => None,
                     (_, Some(Value::Bool(true)), _) => Some(Mark::Withheld),
@@ -2119,6 +2133,19 @@ mod tests {
             err.starts_with(&format!("line {}", text.lines().count())),
             "{err}"
         );
+
+        // A record with a second body beside its own: one would be checked
+        // and the other read.
+        let (state, fp) = signed();
+        let text = exported(&state);
+        let twice = text.replacen(
+            "\"type\":\"record\"",
+            "\"type\":\"record\",\"withheld\":true",
+            1,
+        );
+        assert_ne!(text, twice);
+        let err = verify_text(&twice, &[fp]).unwrap_err();
+        assert!(err.contains("more than once"), "{err}");
     }
 
     #[test]

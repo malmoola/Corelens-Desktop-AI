@@ -1,3 +1,4 @@
+import { ApiCertificates, SSH_KINDS } from './ApiCertificates';
 import { useTimes } from './useTimes';
 import { Said } from './Said';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -473,6 +474,8 @@ export function DiagnosePanel() {
       </header>
       <div className="cv-diagnose-body">
         {problem && <p className="cv-help cv-update-problem" role="alert" data-hint="diagnose-problem">{problem}</p>}
+        {/* A device met for the first time was sent no login: its key waits here. */}
+        <ApiCertificates only={SSH_KINDS} watch={`${run?.finished ? run.runId : ''}|${reportId ?? ''}`} />
         {noLogins && (
           <div className="cv-diagnose-keep" role="alert" data-region="diagnose-no-logins" data-vault={noLogins}>
             <h4>{t('diagnose.noLogins.title')}</h4>

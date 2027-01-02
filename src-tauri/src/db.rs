@@ -1255,6 +1255,7 @@ pub fn delete_project(conn: &Connection, id: &str) -> rusqlite::Result<()> {
         conn.execute("DELETE FROM credentials WHERE project_id = ?1", params![id])?;
         conn.execute("DELETE FROM host_keys WHERE project_id = ?1", params![id])?;
         crate::api_certificates::forget_project(conn, id)?;
+        crate::releases::forget_project(conn, id)?;
         conn.execute(
             "DELETE FROM accepted_logins WHERE project_id = ?1",
             params![id],

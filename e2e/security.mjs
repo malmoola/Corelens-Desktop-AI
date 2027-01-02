@@ -92,6 +92,8 @@ await page.addInitScript(({ p }) => {
       if (cmd === "import_workspace_vault") return args.passphrase === "fixture file passphrase"
         ? Promise.resolve({ count: 2, ids: { "cred-a": "cred-a", "cred-b": "cred-b" } })
         : Promise.reject("That passphrase does not open this file. It is the passphrase typed when the logins were exported, not this vault's.");
+      if (cmd === "credentials_tried_in_turn") return Promise.resolve(window.__told ? 0 : 3);
+      if (cmd === "credentials_tried_in_turn_settle") { window.__told = true; return Promise.resolve(null); }
       if (cmd === "save_credential") return Promise.resolve("cred-new");
       if (cmd === "remember_vault_key") { window.__kept = true; return Promise.resolve(null); }
       if (cmd === "forget_vault_key") { window.__kept = false; return Promise.resolve(null); }
@@ -284,6 +286,25 @@ check("inside the project its logins are named, with no secret and no eye", (awa
   await region2.locator('[data-action="add-credential"]').click();
   await page.evaluate(() => { window.__unassigned = false; });
 }
+// Logins saved before new ones were kept to chosen devices: said once, with
+// the choice to change them all.
+{
+  const notice = page.locator('[data-region="earlier-logins"]');
+  check("the notice says how many earlier logins are tried in turn", /3 logins/.test(await notice.innerText()));
+  await notice.locator('[data-action="earlier-logins-all"]').click();
+  await settle(page);
+  const said = (await calls("credentials_tried_in_turn_settle")).map((c) => c.args.only);
+  check("one button keeps them all to chosen devices, and the notice goes", JSON.stringify(said) === "[true]" && (await notice.count()) === 0, JSON.stringify(said));
+}
+// A login may be kept to the devices it is chosen for.
+{
+  const tick = page.locator('[data-region="project-credentials"] .cv-vault-table tr', { hasText: "Read-only SSH" }).locator('[data-field="only-where-chosen"]');
+  check("a saved login is tried in turn unless it is said otherwise", (await tick.count()) === 1 && !(await tick.isChecked()));
+  await tick.click();
+  await settle(page);
+  const said = (await calls("credential_only_where_chosen")).at(-1)?.args;
+  check("the tick keeps that login to where it is chosen", said?.id === "cred-ssh" && said?.only === true, JSON.stringify(said));
+}
 // Delete asks before it removes a saved login: one click used to remove it
 // from the vault, with no question and no way back.
 {
@@ -332,6 +353,16 @@ check("and its host keys have a section of their own", (await page.locator('[dat
   const no = (await calls("api_certificate_decide")).at(-1)?.args;
   check("Do not approve says no for the other", no?.host === "192.0.2.41" && no?.approve === false, JSON.stringify(no));
   check("and neither waits any more", (await waiting.locator("tbody tr").count()) === 0);
+  // A device an assistant asked for, met for the first time: its SSH key.
+  await page.evaluate((w) => { window.__waiting = [w]; }, { kind: "ssh", host: "192.0.2.50", port: 22, certificate: { fingerprint: "SHA256:fixture", subject: "", issuer: "", validFrom: "", validUntil: "", expired: false } });
+  await openSettingsSection(page, "credentials");
+  await openSettingsSection(page, "hostkeys");
+  await settle(page);
+  check("a device's SSH key waits by its address and fingerprint", /192\.0\.2\.50\s/.test(await waiting.innerText()) && (await waiting.innerText()).includes("SHA256:fixture") && !/issued by/.test(await waiting.innerText()), await waiting.innerText());
+  await waiting.locator('tr[data-host="192.0.2.50"] [data-action="api-certificate-approve"]').click();
+  await settle(page);
+  const ssh = (await calls("api_certificate_decide")).at(-1)?.args;
+  check("and is approved as that device's own", ssh?.kind === "ssh" && ssh?.host === "192.0.2.50" && ssh?.port === 22 && ssh?.fingerprint === "SHA256:fixture" && ssh?.approve === true, JSON.stringify(ssh));
   // A row the backend did not find is not called forgotten.
   await page.evaluate(() => { const was = window.__TAURI_INTERNALS__.invoke; window.__TAURI_INTERNALS__.invoke = (cmd, args) => (cmd === "forget_host_key" ? Promise.resolve(false) : was(cmd, args)); });
   await keys.locator("tr", { hasText: "192.0.2.10:22" }).first().getByRole("button").click();

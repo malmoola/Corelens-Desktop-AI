@@ -1290,7 +1290,25 @@ const settingsSet = async () => (await sent("ai_setting_set")).map((c) => `${c.a
     check("standing in from the panel's edge, not flush against it", said.x - panel.x + inset >= 8, JSON.stringify({ said, panel, inset }));
   }
   check("it goes back in the box, and is not drawn as asked", (await input.inputValue()) === "And the firewall?" && (await body.locator('[data-kind="user"]', { hasText: "And the firewall?" }).count()) === 0, await input.inputValue());
-  await page.evaluate(() => { window.__refuseSend = null; });
+  // One Corelens wrote is still said to be so after a refusal and after the
+  // panel was closed, and one typed in its place is the engineer's.
+  await page.evaluate(() => window.__cvStore.getState().askAi("SW1", "Explain what changed on SW1."));
+  await settle(page);
+  const draftedOf = async () => (await sent("ai_chat_send")).at(-1).args.drafted;
+  await input.press("Enter");
+  await settle(page);
+  const firstTry = await draftedOf();
+  await toggle();
+  await toggle();
+  await input.press("Enter");
+  await settle(page);
+  check("a question Corelens wrote is sent as one again after a refusal and a close", firstTry === true && (await input.inputValue()) === "Explain what changed on SW1." && (await draftedOf()) === true, JSON.stringify([firstTry, await draftedOf(), await input.inputValue()]));
+  await input.fill("");
+  await input.fill("And the firewall?");
+  await input.press("Enter");
+  await settle(page);
+  check("one typed after it was cleared is not", (await draftedOf()) === false);
+  await page.evaluate(() => { window.__refuseSend = null; window.__cvStore.setState({ aiChatContext: null }); });
   await input.fill("");
 
   // Stop where Rust has no turn: the panel takes its word.

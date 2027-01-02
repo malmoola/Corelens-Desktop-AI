@@ -177,6 +177,45 @@ fn the_other_platforms_simulations_and_listings_run_too() {
     }
 }
 
+/// A firewall's list of releases is a read; the lines beside it, which load
+/// or install one, are not.
+#[test]
+fn the_list_of_releases_is_read_and_no_release_is_installed() {
+    let list = [
+        (Family::FortiOs, "diagnose fdsm image-upgrade-matrix"),
+        (Family::PanOs, "request system software info preferred"),
+    ];
+    for (f, command) in list {
+        assert_eq!(chat_takes(f, command), Ok(()), "{command}");
+        assert_eq!(super::super::platform_allows(f, command), Ok(()));
+    }
+    for (f, command) in [
+        (
+            Family::FortiOs,
+            "diagnose fdsm image-download 07006000FIMG0024206009",
+        ),
+        (Family::FortiOs, "diagnose fdsm upgrade"),
+        (
+            Family::PanOs,
+            "request system software download version 10.2.18-h9",
+        ),
+        (
+            Family::PanOs,
+            "request system software install version 10.2.18-h9",
+        ),
+        (
+            Family::PanOs,
+            "request system software info preferred install",
+        ),
+    ] {
+        assert!(
+            super::super::platform_allows(f, command).is_err(),
+            "{command}"
+        );
+    }
+    assert!(chat_takes(Family::FortiOs, "diagnose fdsm upgrade").is_err());
+}
+
 // Nothing the lists let through is lost to the chat.
 #[test]
 fn every_listed_diagnose_read_still_runs() {
@@ -327,4 +366,69 @@ fn a_diagnose_verb_written_into_its_word_is_refused() {
         assert!(super::precheck(c).is_err(), "{c} ran");
     }
     assert!(super::precheck("diagnose npu np7 port-list").is_ok());
+}
+
+/// A device met for the first time is sent no login: its key waits in the
+/// window, with the one it showed, and once the person approves it there the
+/// same read goes through. An assistant is told who approves it. The
+/// person's own session remembers the key as `ssh` does.
+#[tokio::test]
+async fn an_assistant_sends_no_login_to_a_device_whose_key_nobody_approved() {
+    use crate::mcp::{run_show, Activity, Host, Source};
+    let dev = FakeDevice::start().await;
+    let key = crate::mcp::fake_keys::forget("127.0.0.1", dev.port);
+    let state = crate::mcp::roundtrip::app_state_as("SW1", true);
+    *state.open_project.lock().unwrap() = Some("p1".into());
+    let emit = |_: &Activity| {};
+    let emit_change = |_: &crate::mcp::changes::model::Change| {};
+    let host = |source| Host {
+        state: &state,
+        templates: None,
+        ssh_port: dev.port,
+        emit: &emit,
+        changes: None,
+        emit_change: &emit_change,
+        source,
+        app: None,
+    };
+    let chat = || Source::Chat {
+        provider: "test".into(),
+        model: "m".into(),
+    };
+    let ask = serde_json::json!({ "target": "SW1", "command": "show version" });
+    let kept = || crate::db::all_host_keys(&state.db.lock().unwrap(), "p1").unwrap();
+
+    for _ in 0..2 {
+        let why = run_show(&host(chat()), "p1", &ask)
+            .await
+            .result
+            .unwrap_err();
+        assert!(why.contains("approves its SSH host key first"), "{why}");
+    }
+    assert!(dev.logins_offered().is_empty(), "no login was sent");
+    assert!(dev.asked().is_empty());
+    assert!(kept().is_empty());
+
+    crate::api_certificates::approve_waiting_for_tests(
+        &state,
+        "p1",
+        "ssh",
+        "127.0.0.1",
+        dev.port,
+        &key,
+    );
+    let said = run_show(&host(chat()), "p1", &ask).await.result;
+    assert!(said.is_ok(), "{said:?}");
+    assert_eq!(kept(), [(format!("127.0.0.1:{}", dev.port), key)]);
+
+    // Nor does a read the person starts themselves.
+    let other = FakeDevice::start().await;
+    crate::mcp::fake_keys::forget("127.0.0.1", other.port);
+    let by_hand = Host {
+        ssh_port: other.port,
+        ..host(Source::Operator)
+    };
+    let why = run_show(&by_hand, "p1", &ask).await.result.unwrap_err();
+    assert!(why.contains("approves its SSH host key first"), "{why}");
+    assert!(other.logins_offered().is_empty(), "no login was sent");
 }

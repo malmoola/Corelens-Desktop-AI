@@ -44,8 +44,14 @@ pub struct HostKeyStore {
     /// Only a key already kept is taken: one met for the first time is
     /// refused before any login, and noted in `unapproved`.
     approved_only: bool,
-    unapproved: Option<String>,
+    /// Keys approved for a host not met yet: see [`HostKeyStore::vouch`].
+    vouched: BTreeMap<String, String>,
+    unapproved: Vec<(String, u16, String)>,
 }
+
+/// In the refusal of a key met for the first time where only approved ones
+/// are taken, for the callers that say it in their own words.
+pub const NOT_APPROVED: &str = "showed an SSH host key nobody has approved yet";
 
 /// The identity a key is remembered against. Lower-cased so a host typed two
 /// ways is not remembered twice.
@@ -73,22 +79,34 @@ impl HostKeyStore {
         self.approved_only = true;
     }
 
+    /// Approves a host's key before it is met: the first time it is, that key
+    /// and no other is taken and remembered.
+    pub fn vouch(&mut self, host: &str, port: u16, fingerprint: &str) {
+        self.vouched
+            .insert(host_id(host, port), fingerprint.to_string());
+    }
+
     /// Takes a key met for the first time: remembered, or, where only
     /// approved ones are taken, refused with what to say about it.
     pub fn meet(&mut self, host: &str, port: u16, fingerprint: &str) -> Result<(), String> {
-        if self.approved_only {
-            self.unapproved = Some(fingerprint.to_string());
+        let vouched = self.vouched.get(&host_id(host, port));
+        if self.approved_only && vouched.map(String::as_str) != Some(fingerprint) {
+            let met = (host.to_string(), port, fingerprint.to_string());
+            if !self.unapproved.contains(&met) {
+                self.unapproved.push(met);
+            }
             return Err(format!(
-                "{host}:{port} showed an SSH host key nobody has approved yet ({fingerprint}), so no login was sent."
+                "{host}:{port} {NOT_APPROVED} ({fingerprint}), so no login was sent."
             ));
         }
         self.remember(host, port, fingerprint);
         Ok(())
     }
 
-    /// The key refused for want of an approval, if one was.
-    pub fn take_unapproved(&mut self) -> Option<String> {
-        self.unapproved.take()
+    /// The keys refused for want of an approval since this was last asked:
+    /// host, port, fingerprint.
+    pub fn take_unapproved(&mut self) -> Vec<(String, u16, String)> {
+        std::mem::take(&mut self.unapproved)
     }
 
     /// The fingerprint remembered for a host, if any — what the collector's
@@ -208,7 +226,18 @@ mod tests {
         store.only_approved();
         assert!(store.meet("192.0.2.2", 22, KEY_B).is_err());
         assert_eq!(store.known("192.0.2.2", 22), None);
-        assert_eq!(store.take_unapproved().as_deref(), Some(KEY_B));
+        store.vouch("192.0.2.3", 22, KEY_A);
+        assert!(store.meet("192.0.2.3", 22, KEY_B).is_err(), "another key");
+        assert!(store.meet("192.0.2.3", 22, KEY_A).is_ok());
+        assert_eq!(store.known("192.0.2.3", 22).as_deref(), Some(KEY_A));
+        store.unapproved.pop();
+        assert!(store.meet("192.0.2.2", 22, KEY_B).is_err());
+        assert_eq!(
+            store.take_unapproved(),
+            [("192.0.2.2".to_string(), 22, KEY_B.to_string())],
+            "once, however often it was met"
+        );
+        assert!(store.take_unapproved().is_empty());
         assert_eq!(store.check("192.0.2.1", 22, KEY_A), HostKeyVerdict::Known);
     }
 

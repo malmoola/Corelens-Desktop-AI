@@ -42,6 +42,7 @@
 
 use crate::device_wait;
 use corelens_diagnose::report::counted;
+use corelens_discover::hostkeys::NOT_APPROVED;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
@@ -104,6 +105,7 @@ const FORTI_DIAGNOSE: &[&str] = &[
     "diagnose sys ha checksum show",
     "diagnose sys session stat",
     "diagnose sys top-summary",
+    "diagnose fdsm image-upgrade-matrix",
     // Prints each established SA's keys after `key=`; the gate removes
     // them (`corelens_discover::fortigate_ipsec`) before anything leaves.
     // The IKE gateway list prints each IKE SA's after `key:` and `SK_…:`,
@@ -337,10 +339,12 @@ fn refused_everywhere(lower: &str) -> Option<&'static str> {
 /// [`refused_everywhere`] without the word `debug`, which after `show`
 /// only asks what is turned on.
 fn refused_beside_debugging(lower: &str) -> Option<&'static str> {
-    if lower.contains("tech-support")
-        || lower.contains("tech support")
-        || lower.contains("show tech")
-    {
+    let words: Vec<&str> = lower.split_whitespace().collect();
+    // The device completes the word, and takes any run of spaces.
+    let dump = words
+        .get(1)
+        .is_some_and(|w| w.len() >= 3 && "tech-support".starts_with(w));
+    if dump || lower.contains("tech-support") || lower.contains("tech support") {
         return Some("a tech-support dump runs for minutes and is far too large; ask for the specific show command instead");
     }
     // What prints keys or communities in full, in a table or after words no
@@ -469,7 +473,7 @@ fn names_a_secret(lower: &str) -> Option<&'static str> {
         ("simple-password", &[]),
         ("key", &[]),
     ];
-    let snmp = path.iter().position(|w| is(w, "snmp", 3));
+    let snmp = path.iter().position(|w| is(w, "snmp", 2));
     for (i, w) in path.iter().enumerate() {
         // An SNMP community is named by the community string itself.
         if snmp.is_some_and(|s| s < i) && is(w, "community", 4) && i + 1 < path.len() {
@@ -631,8 +635,21 @@ pub fn platform_allows(f: Family, command: &str) -> Result<(), String> {
                         || lower.starts_with(&format!("{p}|"))
                 })
         }
+        // The releases the vendor prefers for the model: it asks and
+        // installs nothing. This one line, and no other `request`.
+        Family::PanOs => first == "show" || lower == "request system software info preferred",
         _ => first == "show",
     };
+    // A `show` of some platforms ends in a word that empties what it showed.
+    let read = lower.split('|').next().unwrap_or("");
+    if first == "show"
+        && read
+            .split_whitespace()
+            .skip(2)
+            .any(|w| w.len() >= 3 && ("clear".starts_with(w) || w == "reset"))
+    {
+        return Err(format!("`{}` was refused: `clear` in it empties the counters it shows. Leave the word out to read them, or call propose_device_command to clear them.", command.trim()));
+    }
     if ok {
         Ok(())
     } else if f == Family::FortiOs {
@@ -723,6 +740,7 @@ pub fn explain(address: &str, port: u16, e: &SshError) -> String {
             "{address} did not answer within {}s. Is the VPN connected and does it route that subnet? Is the address right, and does an ACL or firewall allow SSH from this computer?",
             timeout.as_secs()
         ),
+        SshError::HostKeyChanged(why) if why.contains(NOT_APPROVED) => format!("Corelens has not signed in to {address} in this project before, so no login was sent: the engineer approves its SSH host key first. It waits in Corelens, above the conversation in Ask AI, in Diagnose network and under Settings → Host keys, with the fingerprint to compare with the device's own. Once the engineer has approved it there, try again; no assistant can approve it."),
         SshError::HostKeyChanged(why) => format!("Corelens refused to log in to {address}: its SSH host key is not the one remembered for it ({why}). If the device was replaced, the engineer clears the old key in Corelens under Settings → Host keys; otherwise this may not be the device it claims to be."),
         SshError::AuthFailed { .. } => format!("{address} rejected every saved login tried for it. The engineer can check the device's login in Corelens."),
         SshError::AuthTimeout { timeout, .. } => format!("Logging in to {address} did not finish within {}s; if it asks for a second factor (a Duo push), it was not approved in time.", timeout.as_secs()),
@@ -1111,6 +1129,26 @@ mod refusal_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_show_that_clears_or_dumps_is_refused_however_it_is_spelled() {
+        for c in [
+            "show tec",
+            "show   tech ipsec",
+            "show platform x statistics drop clear",
+        ] {
+            assert!(
+                refused_everywhere(c).is_some() || platform_allows(Family::CiscoIos, c).is_err(),
+                "{c}"
+            );
+        }
+        for c in ["show logging | include clear", "show interfaces counters"] {
+            assert!(
+                refused_everywhere(c).is_none() && platform_allows(Family::CiscoIos, c).is_ok(),
+                "{c}"
+            );
+        }
+    }
     use crate::mcp::fake_device::{FakeDevice, PASSWORD};
     use corelens_discover::ssh::Secret;
 
@@ -1220,6 +1258,7 @@ mod tests {
     fn a_read_that_names_a_secret_by_value_is_refused() {
         for command in [
             "show configuration snmp community fixture-comm-77",
+            "show configuration sn comm fixture-comm-77",
             "show configuration snmp community \"fixture-comm-77\" authorization",
             "show conf snmp comm fixture-comm-77",
             "show configuration snmp v3 snmp-community idx1 community-name fixture-comm-77",

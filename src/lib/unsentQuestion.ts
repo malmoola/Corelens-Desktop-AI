@@ -12,6 +12,8 @@ export interface Unsent {
   text: string;
   /** The device, link or finding it is about. */
   context: string | null;
+  /** Corelens wrote it, and it was not cleared since. */
+  drafted?: boolean;
 }
 
 const KEY = (projectId: string) => `corelens.question.${projectId}`;
@@ -33,7 +35,11 @@ export function keptQuestion(projectId: string): Unsent | null {
     if (!raw) return null;
     const got = JSON.parse(raw) as Partial<Unsent> | null;
     if (typeof got?.text !== 'string') return null;
-    return { text: got.text, context: typeof got.context === 'string' ? got.context : null };
+    return {
+      text: got.text,
+      context: typeof got.context === 'string' ? got.context : null,
+      ...(got.drafted === true ? { drafted: true } : {}),
+    };
   } catch {
     return null;
   }

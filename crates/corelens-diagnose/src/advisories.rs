@@ -77,6 +77,20 @@ pub struct OnlineHit {
     pub condition: Option<String>,
 }
 
+/// A newer release of the train a device runs, as its own list named it
+/// when it was last asked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewerRelease {
+    /// The release it ran then.
+    pub running: String,
+    /// With its maturity, where the vendor states one.
+    pub newest: String,
+    /// What the list is: the releases offered, or those preferred.
+    pub means: String,
+    /// The day it was asked.
+    pub asked: String,
+}
+
 /// What the online sources said about one device: the version they were
 /// asked about, what they named, and why any of them could not answer.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]

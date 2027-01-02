@@ -221,6 +221,12 @@ impl CollectorSession for ScriptedSession {
                 json!({"id": null, "status": "error", "session": session, "error": "through 192.0.2.66: the next device could not be reached from the one before it"}),
             );
         }
+        // Through 192.0.2.68 the far device shows a key that is not the one kept.
+        if via.contains(&"192.0.2.68") {
+            return reply(
+                json!({"id": null, "status": "host_key", "session": session, "error": "through 192.0.2.68: another key", "far_key_refused": true}),
+            );
+        }
         // Through 192.0.2.67 the far device refuses the login, so what follows a refusal on the way can be tested.
         if via.contains(&"192.0.2.67") {
             return reply(
@@ -2243,6 +2249,49 @@ async fn a_login_refused_through_a_hop_is_not_offered_again_directly() {
             "{:?}",
             run.log
         );
+    }
+}
+
+/// A device that shows another key than its own when it is hopped to is
+/// not then logged in to straight from here, over SSH or telnet.
+#[tokio::test]
+async fn a_changed_key_at_the_end_of_a_hop_is_not_gone_round() {
+    use corelens_collect::run::{hop_command, Transport};
+    let catalogs = load_dir(&repo().join("resources/catalog")).unwrap();
+    for transport in [Transport::Ssh, Transport::SshThenTelnet] {
+        let target = Target {
+            host: "198.51.100.40".into(),
+            port: 22,
+            os_hint: Some("cisco_ios".into()),
+            role_override: None,
+            known_host_key: None,
+            transport,
+            via: vec![ViaHop {
+                host: "192.0.2.68".into(),
+                port: 22,
+                known_host_key: None,
+                hop_command: hop_command("cisco_ios", "reader", "198.51.100.40").unwrap(),
+                jump_login: None,
+            }],
+        };
+        let device = scripted(&catalyst_script(), "[]");
+        let mut session = device.session();
+        let run = collect_device(
+            &mut session,
+            &catalogs,
+            &target,
+            &auth(),
+            &RunOptions::default(),
+            &Quiet,
+        )
+        .await;
+        assert_eq!(run.failure.as_deref(), Some("host_key"), "{:?}", run.log);
+        let opens = device
+            .requests()
+            .iter()
+            .filter(|r| r.as_str() == "open")
+            .count();
+        assert_eq!(opens, 1, "{:?}", device.requests());
     }
 }
 

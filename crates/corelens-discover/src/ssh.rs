@@ -2488,11 +2488,7 @@ impl Device {
                         let on = if on == HopPort::AsTyped { port } else { 22 };
                         if let Err(why) = self.hop_key(address, &via, on, shown) {
                             let _ = self.put(b"no\n", via.clone()).await;
-                            return Err(SshError::Hop {
-                                host: address.to_string(),
-                                via: via.clone(),
-                                reason: why,
-                            });
+                            return Err(SshError::HostKeyChanged(why));
                         }
                     }
                     self.put(format!("{line}\n").as_bytes(), via.clone())

@@ -308,12 +308,46 @@ pub fn scrub(text: &str) -> String {
             })
             .into_owned();
     }
-    out
+    // A row of `ps` holds the command's arguments: pppd is started with the
+    // line's password among them.
+    static ROW: OnceLock<Regex> = OnceLock::new();
+    let row = ROW.get_or_init(|| {
+        Regex::new(r"^\s*\d+\s+\S+\s+\d+[mg]?\s+[A-Z][A-Z<+]*\s").expect("a fixed regex")
+    });
+    static ARGUMENT: OnceLock<Regex> = OnceLock::new();
+    let argument = ARGUMENT.get_or_init(|| {
+        Regex::new(r#"(?i)(\s-{0,2}[\w-]*(?:password|passwd|passphrase|secret|psk|key)[ =])(?:"[^"]*"|'[^']*'|\S+)"#)
+            .expect("a fixed regex")
+    });
+    out.split_inclusive('\n')
+        .map(|l| {
+            if row.is_match(l) {
+                argument
+                    .replace_all(l, |c: &regex::Captures| format!("{}{MARK}", &c[1]))
+                    .into_owned()
+            } else {
+                l.to_string()
+            }
+        })
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_password_among_a_processs_arguments_is_masked() {
+        let ps = "  PID USER       VSZ STAT COMMAND\n 1201 root      1420 S    /usr/sbin/pppd user example password EXAMPLE-VALUE mtu 1492\n 1300 root      1100 S<   vpnc --secret=EXAMPLE-VALUE\n";
+        let out = scrub(ps);
+        assert!(!out.contains("EXAMPLE-VALUE"), "{out}");
+        assert!(
+            out.contains("user example") && out.contains("mtu 1492"),
+            "{out}"
+        );
+        let log = "daemon.info dropbear: bad password attempt for root";
+        assert_eq!(scrub(log), log);
+    }
 
     const RELEASE_2102: &str = include_str!("fixtures/openwrt-21.02/openwrt_release.txt");
     const SHOW_VERSION: &str = include_str!("fixtures/openwrt-21.02/show_version.txt");

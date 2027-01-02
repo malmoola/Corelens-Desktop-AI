@@ -280,6 +280,7 @@ pub struct Simulator {
     effects: Arc<Effects>,
     tasks: Vec<JoinHandle<()>>,
     listening: Vec<(String, SocketAddr)>,
+    network: String,
     telnet_logins: telnet::TelnetLogins,
     ssh_logins: Arc<Mutex<Vec<String>>>,
 }
@@ -471,6 +472,7 @@ impl Simulator {
             effects,
             tasks,
             listening,
+            network: net.spec.name.clone(),
             telnet_logins,
             ssh_logins,
         })
@@ -500,6 +502,14 @@ impl Simulator {
     /// (device name, address and port) of every device answering.
     pub fn listening(&self) -> &[(String, SocketAddr)] {
         &self.listening
+    }
+
+    /// Where each device answers and the SSH host key it shows there.
+    pub fn host_keys(&self) -> Vec<(SocketAddr, PrivateKey)> {
+        self.listening
+            .iter()
+            .map(|(name, at)| (*at, host_key(&self.network, name)))
+            .collect()
     }
 
     /// Every command sent so far, in order.

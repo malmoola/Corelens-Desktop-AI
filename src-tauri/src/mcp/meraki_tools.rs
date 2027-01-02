@@ -9,10 +9,11 @@
 //! live client needs, so no read tool can reach it.
 //!
 //! Client names, MAC addresses and user names are masked in what the tools
-//! return unless the question goes to a model on this computer (the
-//! in-app chat with local only on). A mask is the same for the same value
-//! for as long as the application runs, so the model can still tell two
-//! clients apart and follow one through several answers. Every call is
+//! return, whichever model asked: an answer stays in the conversation, and
+//! the conversation can go on with another model. A mask is the same for
+//! the same value for as long as the application runs, so the model can
+//! still tell two clients apart and follow one through several answers. A
+//! client is found by its whole name only. Every call is
 //! recorded in the activity list and the ledger by the dispatcher, as
 //! every tool is.
 
@@ -32,7 +33,7 @@ use corelens_meraki::Client;
 
 use crate::meraki_scope::Gate;
 
-use super::{Host, Raw, Scope, Source};
+use super::{Host, Raw, Source};
 
 /// The tools this module answers.
 pub const TOOLS: &[&str] = &[
@@ -92,23 +93,13 @@ fn tag(value: &str) -> String {
         .collect()
 }
 
-/// Masks personal identifiers in an answer, or leaves them, as the call's
-/// destination allows.
+/// Masks personal identifiers in an answer.
 #[derive(Clone, Copy)]
-pub(crate) struct Mask {
-    pub on: bool,
-}
+pub(crate) struct Mask;
 
 impl Mask {
-    /// On unless the question goes to a model on this computer.
-    pub(crate) fn for_host(host: &Host<'_>) -> Mask {
-        let local =
-            matches!(host.source, Source::Chat { .. }) && Scope::now(host.state).local_only.on();
-        Mask { on: !local }
-    }
-
     fn name(self, s: &str) -> String {
-        if self.on && !s.trim().is_empty() {
+        if !s.trim().is_empty() {
             format!("client-{}", tag(s))
         } else {
             s.to_string()
@@ -117,7 +108,7 @@ impl Mask {
 
     /// A user name, as a tag that is the same for the same name.
     pub(crate) fn user(self, s: &str) -> String {
-        if self.on && !s.trim().is_empty() {
+        if !s.trim().is_empty() {
             format!("user-{}", tag(s))
         } else {
             s.to_string()
@@ -125,9 +116,6 @@ impl Mask {
     }
 
     pub(crate) fn mac(self, s: &str) -> String {
-        if !self.on {
-            return s.to_string();
-        }
         match corelens_meraki::troubleshoot::normal_mac(s) {
             // The manufacturer's half stays: it says what kind of device it is.
             Some(m) => format!("{}:xx:xx:xx#{}", &m[..8], tag(&m)),
@@ -135,12 +123,32 @@ impl Mask {
         }
     }
 
+    /// What the device on a port says of itself: an endpoint gives its MAC
+    /// address there under several names, and a phone inside its own.
+    fn neighbour(self, v: &mut Value) {
+        match v {
+            Value::Object(m) => m.values_mut().for_each(|x| self.neighbour(x)),
+            Value::Array(a) => a.iter_mut().for_each(|x| self.neighbour(x)),
+            Value::String(s) => {
+                let phone = s
+                    .get(..3)
+                    .filter(|p| p.eq_ignore_ascii_case("SEP"))
+                    .and_then(|_| s.get(3..15));
+                if corelens_meraki::troubleshoot::normal_mac(s).is_some() {
+                    *s = self.mac(s);
+                } else if let Some(m) =
+                    phone.filter(|m| corelens_meraki::troubleshoot::normal_mac(m).is_some())
+                {
+                    *s = format!("SEP {}", self.mac(m));
+                }
+            }
+            _ => {}
+        }
+    }
+
     /// Walks an answer and masks every field that names a person or a
     /// client; user names go altogether.
     pub(crate) fn value(self, v: &mut Value) {
-        if !self.on {
-            return;
-        }
         match v {
             Value::Object(m) => {
                 m.remove("user");
@@ -161,6 +169,9 @@ impl Mask {
                             *s = self.name(s);
                         }
                     } else {
+                        if matches!(key, "lldp" | "cdp") {
+                            self.neighbour(x);
+                        }
                         self.value(x);
                     }
                 }
@@ -258,7 +269,7 @@ pub async fn tool(host: &Host<'_>, project: &str, tool: &str, args: &Value) -> R
         return live(host, project, args).await;
     }
     let state = host.state;
-    let mask = Mask::for_host(host);
+    let mask = Mask;
     // The organisations chosen for the project; with none, only the
     // lookup of where a named device of the project is can be made.
     let scope = match crate::meraki_scope::current(state, project) {
@@ -385,6 +396,24 @@ fn head(net: &Network) -> String {
     )
 }
 
+/// The clients whose whole name is `name`, whatever its case. The Dashboard
+/// answers with every name that holds the text, which would let a masked
+/// name be found out a letter at a time.
+fn of_that_name(
+    found: Vec<corelens_meraki::troubleshoot::MerakiClient>,
+    name: &str,
+) -> Vec<corelens_meraki::troubleshoot::MerakiClient> {
+    let want = name.trim().to_lowercase();
+    found
+        .into_iter()
+        .filter(|c| {
+            c.description
+                .as_deref()
+                .is_some_and(|d| d.trim().to_lowercase() == want)
+        })
+        .collect()
+}
+
 async fn find_client(
     client: &Client,
     net: &Network,
@@ -402,9 +431,16 @@ async fn find_client(
         .find_clients(&net.id, &q, Some(days * 86_400))
         .await
         .map_err(|e| e.to_string())?;
+    let (found, whole) = match &q {
+        ClientQuery::Name(n) => (
+            of_that_name(found, n),
+            " A name is matched whole, never a part of it; the MAC or IP address finds a client too.",
+        ),
+        _ => (found, ""),
+    };
     if found.is_empty() {
         return Ok(format!(
-            "{}No client matched in the last {}.",
+            "{}No client matched in the last {}.{whole}",
             head(net),
             counted(days as usize, "day", "days")
         ));
@@ -906,7 +942,8 @@ async fn live(host: &Host<'_>, project: &str, args: &Value) -> Raw {
     }
     let asked_by = match &host.source {
         Source::Chat { provider, model } => format!("{provider} {model}").trim().to_string(),
-        Source::Mcp { client } => client.clone().unwrap_or_default(),
+        // The name is the client's own word, so what it is comes with it.
+        Source::Mcp { .. } => host.source.describe(),
         _ => String::new(),
     };
     let id = format!("mlive-{}", uuid::Uuid::new_v4().simple());
@@ -979,7 +1016,7 @@ async fn live(host: &Host<'_>, project: &str, args: &Value) -> Raw {
         Ok(c) => c,
         Err(e) => return raw(Err(e)),
     };
-    let mask = Mask::for_host(host);
+    let mask = Mask;
     let mut out = raw(match live.run(approved).await {
         Ok(r) => {
             let mut result = r.result.clone();
@@ -1042,6 +1079,38 @@ pub fn meraki_live_decide(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_endpoints_address_in_its_neighbour_text_is_masked() {
+        let given = json!({
+            "lldp": { "systemName": "EXAMPLE-SW", "chassisId": "00:11:22:33:44:55" },
+            "cdp": { "deviceId": "SEP001122334455", "portId": "Port 1" }
+        });
+        let mut v = given;
+        Mask.value(&mut v);
+        let out = v.to_string();
+        assert!(
+            !out.contains("33:44:55") && !out.contains("334455"),
+            "{out}"
+        );
+        assert!(
+            out.contains("EXAMPLE-SW") && out.contains("Port 1"),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn a_client_is_found_by_its_whole_name_and_not_by_a_part_of_it() {
+        let named = |n: &str| corelens_meraki::troubleshoot::MerakiClient {
+            description: Some(n.into()),
+            ..Default::default()
+        };
+        let found = || vec![named("Example-Laptop"), named("Example-Laptop-2")];
+        assert_eq!(of_that_name(found(), " example-laptop ").len(), 1);
+        for part in ["E", "Example", "Laptop", "Example-Laptop-"] {
+            assert!(of_that_name(found(), part).is_empty(), "{part}");
+        }
+    }
 
     fn proposal(project: &str) -> LiveProposal {
         LiveProposal {

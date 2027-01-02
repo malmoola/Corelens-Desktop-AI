@@ -66,6 +66,10 @@ sysinfo conserve`, `diagnose debug crashlog read`), and a capture of headers tha
 packet any 'host 192.0.2.1' 4 20`, level 1 or 4, a count of at most 100); on PAN-OS `test routing fib-lookup` and the \
 policy matches; on ASA `packet-tracer input`; `dir` on Cisco and Arista. Write words out in full. If one is refused, \
 read why and send a form that is not, before you leave it to the engineer.\n\
+- Whether a firewall runs the newest release is asked of the firewall itself with run_show_command: \
+`diagnose fdsm image-upgrade-matrix` on FortiOS, `request system software info preferred` on PAN-OS, each written \
+exactly so and with no filter. The result is the comparison with what the device runs; repeat it as it is said, and \
+never name a newest or recommended release from memory. Cisco and the other vendors have no such source here: say so.\n\
 - A Windows server (a domain controller, a certificate authority, NPS) is read with run_windows_read, one PowerShell \
 command that only reads, at once and without asking. It signs in over SSH with the login saved on that device or the one saved for Windows servers.\n\
 - Only what changes a device waits for the engineer, who is shown the exact lines before anything is sent: \
@@ -255,13 +259,13 @@ pub const DRAFTED: &str = "[Drafted by Corelens] ";
 /// What of a stored question the engineer typed: nothing of one Corelens
 /// wrote, and not the line before a question that says what it is about.
 pub fn typed(text: &str) -> Option<&str> {
-    if text.starts_with(CARRY_ON) || text.starts_with(DRAFTED) {
-        return None;
-    }
-    if text.starts_with("[About: ") {
-        return text.split_once('\n').map(|(_, q)| q);
-    }
-    Some(text)
+    // What it is about stands before everything else, the mark included.
+    let text = if text.starts_with("[About: ") {
+        text.split_once('\n')?.1
+    } else {
+        text
+    };
+    (!text.starts_with(CARRY_ON) && !text.starts_with(DRAFTED)).then_some(text)
 }
 /// How many times one answer cut at its length limit is asked for the rest.
 pub const MAX_CONTINUATIONS: usize = 3;

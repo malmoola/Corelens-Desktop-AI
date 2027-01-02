@@ -119,6 +119,10 @@ pub struct DeviceSpec {
     /// forward that only the first one has. Any port when not given.
     #[serde(default)]
     pub hop_port: Option<u16>,
+    /// The fingerprint of its host key, where the client of a device that
+    /// hops to it shows one and asks whether to go on.
+    #[serde(default)]
+    pub hop_key: Option<String>,
 }
 
 /// How a simulated device is reached.

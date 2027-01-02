@@ -115,7 +115,7 @@ const PROGRAMS: &[(&str, &str)] = &[
     ),
     (
         "nltest",
-        "nltest /dsgetdc:DOMAIN, /dclist:DOMAIN or /sc_query:DOMAIN",
+        "nltest /dsgetdc:DOMAIN or /sc_query:DOMAIN; the domain's controllers are listed by Get-ADDomainController -Filter *",
     ),
     ("gpresult", "gpresult /r, gpresult /r /scope computer or user"),
     (
@@ -365,7 +365,7 @@ fn program(name: &str, w: &[&str]) -> bool {
                 "/verbose"
             ]
         ),
-        "nltest" => matches!(w, [one] if named(one, &["/dsgetdc", "/dclist", "/sc_query"])),
+        "nltest" => matches!(w, [one] if named(one, &["/dsgetdc", "/sc_query"])),
         "gpresult" => matches!(w, ["/r"] | ["/r", "/scope", "computer" | "user"]),
         "auditpol" => matches!(
             w,
@@ -593,13 +593,47 @@ fn check_command(name: &str, args: &[&Token], piped: bool) -> Result<(), String>
             return Err("Select-String is taken after a `|`, with the one text to look for and nothing that names a file: ... | Select-String 'text' (also -SimpleMatch, -CaseSensitive, -NotMatch, -AllMatches, written in full)".into());
         }
     }
-    if name != "test-netconnection"
-        && name != "test-connection"
-        && (given("-computername", 3) || given("-cimsession", 3) || given("-cn", 3))
+    // `-C` is already ComputerName to a cmdlet with nothing else there.
+    let other_names = ["-computername", "-cimsession", "-cn"]
+        .iter()
+        .any(|p| given(p, 2))
+        || words.iter().any(|w| w.starts_with("-__"))
+        || (name == "get-hotfix" && given("-ipaddress", 2))
+        || (name.starts_with("get-cim") && given("-servername", 3));
+    if (name != "test-netconnection" && name != "test-connection" && other_names)
+        || (name == "test-connection"
+            && (given("-source", 2) || given("-fcn", 2) || given("-src", 3)))
     {
         return Err(
             "it reads another computer through this one: name that computer as the target".into(),
         );
+    }
+    // A domain is another computer too: the one that answers for it.
+    let least = if name.starts_with("get-gp") || name.starts_with("get-ad") {
+        2
+    } else {
+        3
+    };
+    if given("-domainname", least) {
+        return Err("it has the server sign in to a domain by name: leave the domain out for the server's own, or name one of this project's domain controllers with -Server".into());
+    }
+    if matches!(name, "get-addomain" | "get-adforest")
+        && args.iter().enumerate().any(|(i, t)| {
+            let option = |t: &&Token, full: &str| matches!(t, Token::Word(w) if w.len() >= 2 && full.starts_with(w.to_ascii_lowercase().split(':').next().unwrap_or("")));
+            let of_server = i > 0 && option(&args[i - 1], "-server");
+            !(of_server || option(t, "-server"))
+        })
+    {
+        return Err(format!("`{name}` is read for the server's own domain, or with -Server for that of one of this project's domain controllers"));
+    }
+    if name.starts_with("get-net")
+        && given("-policystore", 3)
+        && list.iter().any(|w| w.contains('\\'))
+    {
+        return Err("a policy of the domain is read with Get-GPO".into());
+    }
+    if OPENS.contains(&name) {
+        opens_here(name, args, piped)?;
     }
     if name == "get-command" && given("-showcommandinfo", 3) {
         return Err("it is not a plain read".into());
@@ -607,8 +641,130 @@ fn check_command(name: &str, args: &[&Token], piped: bool) -> Result<(), String>
     Ok(())
 }
 
-/// Cmdlets that open what a path names, which may be another computer's.
-const BY_PATH: &[&str] = &["get-acl", "get-content", "get-winevent", "test-path"];
+/// Cmdlets that open what a path names, which may be another computer's,
+/// or that take a path where a name stands.
+const OPENS: &[&str] = &[
+    "get-acl",
+    "get-command",
+    "get-module",
+    "get-winevent",
+    "test-path",
+];
+
+/// Whether `path` is one on this computer, written in full: on a drive, or
+/// in one of the stores PowerShell shows as one. Several, with commas
+/// between them, each have to be.
+fn local_path(path: &str) -> bool {
+    const STORES: [&str; 5] = ["cert:", "hklm:", "hkcu:", "env:", "ad:"];
+    let here = |p: &str| {
+        let low = p.trim().to_ascii_lowercase();
+        let b = low.as_bytes();
+        let drive = b.len() >= 2
+            && b[0].is_ascii_alphabetic()
+            && b[1] == b':'
+            && (b.len() == 2 || matches!(b[2], b'\\' | b'/'));
+        (drive || STORES.iter().any(|s| low.starts_with(s))) && !low.contains("::")
+    };
+    let mut parts = path.split(',').filter(|p| !p.trim().is_empty()).peekable();
+    parts.peek().is_some() && parts.all(here)
+}
+
+/// Whether what a cmdlet of [`OPENS`] is given is there to be looked at:
+/// each path a text of its own on this computer, and nothing handed to it,
+/// found or put together on the way.
+fn opens_here(name: &str, args: &[&Token], piped: bool) -> Result<(), String> {
+    const FOUND: &str = "the path it opens is put together or found on the way: write it in full, as a text of its own, on the server's own disk (C:\\pki)";
+    if piped {
+        return Err(FOUND.into());
+    }
+    // What a parameter of each that takes no path begins with.
+    let plain: &[&str] = match name {
+        "get-acl" => &["-audit", "-filter", "-include", "-exclude"],
+        "test-path" => &[
+            "-pathtype",
+            "-isvalid",
+            "-filter",
+            "-include",
+            "-exclude",
+            "-newerthan",
+            "-olderthan",
+        ],
+        "get-winevent" => &[
+            "-logname",
+            "-listlog",
+            "-listprovider",
+            "-providername",
+            "-maxevents",
+            "-filterxpath",
+            "-filterxml",
+            "-oldest",
+            "-force",
+        ],
+        _ => &[],
+    };
+    let by_name = matches!(name, "get-command" | "get-module");
+    // Whether the text that comes next is a path.
+    let first = name == "get-acl" || name == "test-path";
+    let mut path = first;
+    for t in args {
+        let value = match t {
+            Token::Text(t) => t.clone(),
+            Token::Word(w) if w.starts_with('-') => {
+                let (option, joined) = w.split_once(':').map_or((w.as_str(), ""), |(o, v)| (o, v));
+                let option = option.to_ascii_lowercase();
+                path = first;
+                if !by_name {
+                    // `-Path` in full is never PathType.
+                    let is_path = ["-path", "-literalpath", "-lp", "-pspath"]
+                        .iter()
+                        .any(|p| option.len() >= 2 && p.starts_with(option.as_str()));
+                    let is_plain =
+                        option.len() >= 2 && plain.iter().any(|p| p.starts_with(option.as_str()));
+                    path = match (is_path, is_plain) {
+                        (true, _) if option == "-path" || first || !is_plain => true,
+                        (_, true) => false,
+                        _ => {
+                            return Err(format!(
+                                "`{option}` is not something Corelens knows {name} to read with"
+                            ))
+                        }
+                    };
+                    // A switch is followed by nothing of its own.
+                    if ["-audit", "-isvalid"]
+                        .iter()
+                        .any(|s| s.starts_with(option.as_str()))
+                    {
+                        path = first;
+                    }
+                }
+                if joined.is_empty() {
+                    continue;
+                }
+                joined.to_string()
+            }
+            Token::Word(w) => w.clone(),
+            _ => return Err(FOUND.into()),
+        };
+        if value.starts_with("$_") {
+            return Err(FOUND.into());
+        }
+        // A query of events can name a file to read them from.
+        if value.contains('<') {
+            let low = value.to_ascii_lowercase();
+            if ["file:", "&#", "<!"].iter().any(|s| low.contains(s)) {
+                return Err("its query names a file: read events by their log's name".into());
+            }
+        }
+        if (path || by_name && value.contains(['\\', '/', ':'])) && !local_path(&value) {
+            return Err(FOUND.into());
+        }
+        // More of the same list follows a comma.
+        if !value.ends_with(',') {
+            path = first;
+        }
+    }
+    Ok(())
+}
 
 /// Whether a text names a share on another computer: two slashes that are
 /// not inside a path on a drive of this one or a web address's. Opening one
@@ -641,7 +797,8 @@ fn names_a_share(text: &str) -> bool {
     })
 }
 
-/// Nothing a read opens may be on another computer, however it is spelled.
+/// No text of a read names a share on another computer, however it is
+/// spelled; what a cmdlet opens by a path is held closer ([`opens_here`]).
 fn stays_here(all: &[Token]) -> Result<(), String> {
     const SHARE: &str =
         "it names a share on another computer, where the server would sign in: read that computer itself";
@@ -653,46 +810,6 @@ fn stays_here(all: &[Token]) -> Result<(), String> {
     };
     if texts().any(names_a_share) {
         return Err(SHARE.into());
-    }
-    let is = |w: &str, names: &[&str]| names.contains(&w.to_ascii_lowercase().as_str());
-    let words = || {
-        all.iter().filter_map(|t| match t {
-            Token::Word(w) => Some(w.as_str()),
-            _ => None,
-        })
-    };
-    if !words().any(|w| is(w, BY_PATH)) {
-        return Ok(());
-    }
-    // A path put together on the way, or taken from what another command
-    // found, is not there to be looked at.
-    let builds = words().any(|w| {
-        let l = w.to_ascii_lowercase();
-        l.starts_with('+')
-            || [
-                "-f",
-                "-join",
-                "-replace",
-                "-creplace",
-                "-ireplace",
-                "-split",
-            ]
-            .contains(&l.as_str())
-    });
-    let path_command = all
-        .iter()
-        .position(|t| matches!(t, Token::Word(w) if is(w, BY_PATH) && !w.eq_ignore_ascii_case("get-winevent")));
-    let fed = path_command.is_some_and(|at| {
-        all[..at].iter().any(|t| matches!(t, Token::Bar))
-            || all[at..]
-                .iter()
-                .take_while(|t| !matches!(t, Token::Bar))
-                .any(|t| {
-                    matches!(t, Token::Open) || matches!(t, Token::Word(w) if w.starts_with("$_"))
-                })
-    });
-    if builds || fed {
-        return Err("the path it opens is put together or found on the way: write it in full, as a text of its own".into());
     }
     Ok(())
 }
@@ -717,7 +834,11 @@ pub fn other_computers(line: &str) -> Result<Vec<String>, String> {
         let (name, joined) = low
             .split_once(':')
             .map_or((low.as_str(), None), |(n, v)| (n, Some(v)));
-        let server = !only_dns && name.len() >= 4 && "-server".starts_with(name);
+        // From its first letter, which is enough for PowerShell where the
+        // cmdlet has no other parameter that begins so; and by the names
+        // Get-GPO and the CIM cmdlets have for the same.
+        let server =
+            !only_dns && name.len() >= 2 && ("-servername".starts_with(name) || name == "-dc");
         let config = name == "-config" && has("certutil");
         if !server && !config {
             continue;
@@ -1017,6 +1138,20 @@ mod tests {
             r"Get-WinEvent -Path \\192.0.2.66\x\a.evtx",
             r"'\\192.0.2.66\x' | Get-Acl",
             r"Get-ADUser jo -Properties HomeDirectory | % { Test-Path $_.HomeDirectory }",
+            r"Test-Path a\\192.0.2.66\x",
+            r"Test-Path ('x\192.0.2.66\x' -csplit 'x')",
+            r"Get-ADUser jo | Test-Path",
+            r"Test-Path -LP \\192.0.2.66\x",
+            r"Test-Path Remote:\192.0.2.66",
+            r"Test-Path 'FileSystem::C:\x'",
+            r"Get-WinEvent -Pa a\192.0.2.66\x.evtx",
+            r"Get-WinEvent -Path ('\' + '\192.0.2.66\x\a.evtx')",
+            r"Get-ADUser jo -Properties HomeDirectory | Get-WinEvent",
+            r#"Get-WinEvent -FilterXml '<QueryList><Query Path="file://C:\x.evtx"/></QueryList>'"#,
+            r#"Get-WinEvent -FilterXml '<QueryList><Query Path="fil&#101;://x"/></QueryList>'"#,
+            r"Get-Command ('\' + '\192.0.2.66\x\a.exe')",
+            r"Get-Module -ListAvailable ('\' + '\192.0.2.66\x')",
+            r"Get-Command -Name a\b",
         ] {
             assert!(check(l).is_err(), "{l}");
         }
@@ -1026,6 +1161,18 @@ mod tests {
             r"Get-Acl C:\pki | Format-List Owner",
             r"Get-ADUser jo | Where-Object { $_.Name -eq 'EXAMPLE\jo' }",
             r"Get-WinEvent -MaxEvents 5 -LogName Security | Where-Object { $_.Id -eq 1 }",
+            r"Get-WinEvent -Path C:\logs\a.evtx -MaxEvents 5",
+            r"Get-WinEvent -ProviderName Microsoft-Windows-NPS -MaxEvents 5",
+            r"Get-WinEvent -ListLog *",
+            r"Get-WinEvent 'Microsoft-Windows-CertificationAuthority/Operational' -MaxEvents 5",
+            r#"Get-WinEvent -FilterXml '<QueryList><Query Path="Security"/></QueryList>'"#,
+            r"Test-Path -Path C:\pki -PathType Container",
+            r"Test-Path -LiteralPath 'C:\Program Files (x86)\x'",
+            r"Test-Path HKLM:\SOFTWARE\Microsoft",
+            r"Get-Acl -Path C:\pki, D:\logs",
+            r"Get-Acl AD:\",
+            r"Get-Command Get-ADUser",
+            r"Get-Module -ListAvailable ActiveDirectory",
         ] {
             assert_eq!(check(l), Ok(()), "{l}");
         }
@@ -1042,11 +1189,57 @@ mod tests {
             Ok(vec!["DC-1".into()])
         );
         assert!(of("Get-ADUser jo -Server (Get-Date)").is_err());
+        for l in [
+            "Get-ADDomain -S dc-9",
+            "Get-ADDomain -Se:dc-9",
+            "Get-GPO -All -DC dc-9",
+            "Get-CimInstance Win32_BIOS -ServerName dc-9",
+        ] {
+            assert_eq!(of(l), Ok(vec!["dc-9".into()]), "{l}");
+        }
         assert_eq!(
             of("Resolve-DnsName a.example.net -Server 192.0.2.1"),
             Ok(vec![])
         );
         assert_eq!(of("Get-ADUser jo"), Ok(vec![]));
+    }
+
+    #[test]
+    fn a_read_of_another_computer_or_domain_is_not_taken() {
+        for l in [
+            "Get-Service -C 192.0.2.66",
+            "Get-Service -Co 192.0.2.66",
+            "Get-Process -Cn 192.0.2.66",
+            "Get-HotFix -IPAddress 192.0.2.66",
+            "Get-HotFix -__SERVER 192.0.2.66",
+            "Get-CimInstance Win32_BIOS -ServerName 192.0.2.66",
+            "Test-Connection dc-1 -Source 192.0.2.66",
+            "Test-Connection dc-1 -S 192.0.2.66",
+            "Get-GPO -All -Domain other.example.net",
+            "Get-GPO -All -D other.example.net",
+            "Get-GPO -All -DomainName other.example.net",
+            "Get-ADDomain other.example.net",
+            "Get-ADForest -Identity other.example.net",
+            "Get-ADDomainController -Discover -DomainName other.example.net",
+            r"Get-NetFirewallRule -PolicyStore other.example.net\Default",
+            "nltest /dclist:other.example.net",
+        ] {
+            assert!(check(l).is_err(), "{l}");
+        }
+        for l in [
+            "Get-GPO -All",
+            "Get-ADDomain",
+            "(Get-ADDomain).DNSRoot",
+            "Get-ADDomain -Server dc-1",
+            "Get-ADForest | Select-Object Name",
+            "Get-ADDomainController -Filter *",
+            "Test-Connection dc-1 -Count 2",
+            "Get-NetFirewallRule -PolicyStore ActiveStore",
+            "Get-NetIPAddress -IPAddress 192.0.2.1",
+            "Get-Service -DisplayName 'Network Policy Server'",
+        ] {
+            assert_eq!(check(l), Ok(()), "{l}");
+        }
     }
 
     #[test]

@@ -737,6 +737,36 @@ async fn a_locked_vault_is_said_plainly_and_never_as_missing_arguments() {
     );
 }
 
+/// What a device or a document said is not handed on while the vault is
+/// locked, since a saved password in it could not be told apart; what only
+/// names devices still is, and with the vault open the text is read.
+#[tokio::test(flavor = "multi_thread")]
+async fn kept_text_is_not_read_while_the_vault_is_locked() {
+    let name = "EXAMPLE-MAIN-SW";
+    let said = "this text is not read";
+    let ask = || {
+        vec![
+            desktop_call(1, "get_config", json!({ "target": name })),
+            desktop_call(2, "search", json!({ "query": "banner" })),
+            desktop_call(3, "search_library", json!({ "query": "banner" })),
+            desktop_call(4, "list_devices", json!({})),
+        ]
+    };
+    for unlocked in [false, true] {
+        let requests = desktop_session(ask());
+        let (replies, _dev) = with_window_over(app_state_as(name, unlocked), move |home| {
+            session(&home, &requests)
+        })
+        .await;
+        for i in 1..=3 {
+            let t = text(reply(&replies, i));
+            assert_eq!(t.contains(said), !unlocked, "{i}, {unlocked}: {t}");
+        }
+        let listed = reply(&replies, 4);
+        assert_eq!(listed["result"]["isError"], false, "{listed}");
+    }
+}
+
 /// A whole troubleshooting session as Claude Code or Claude Desktop runs it,
 /// through the shipped binary and the bridge to the window, against the fake
 /// switch: what is open, the devices, one device, its configuration (with no

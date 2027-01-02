@@ -505,6 +505,12 @@ mod tests {
                 "{}New neighbour sw-9 at 203.0.113.52",
                 crate::ai::chat::DRAFTED
             ),
+            crate::ai::question(
+                "New neighbour sw-8 at 203.0.113.54",
+                Some("a comparison"),
+                true,
+                &Default::default(),
+            ),
         ] {
             let m = crate::ai::provider::Message::User { text };
             crate::ai::transcript::add(&conn, "p1", 1, "ollama", "m", Default::default(), &m)
@@ -512,7 +518,14 @@ mod tests {
         }
         let k = Known::of(&conn, "p1", &json!({}));
         assert_eq!(k.standing("198.51.100.9"), Standing::Said);
-        for t in ["203.0.113.50", "203.0.113.51", "203.0.113.52", "sw-9"] {
+        for t in [
+            "203.0.113.50",
+            "203.0.113.51",
+            "203.0.113.52",
+            "sw-9",
+            "203.0.113.54",
+            "sw-8",
+        ] {
             assert_eq!(k.standing(t), Standing::Unknown, "{t}");
         }
     }

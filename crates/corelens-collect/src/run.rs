@@ -524,6 +524,20 @@ async fn open_each_way<S: CollectorSession>(
             ));
             return Ok(through);
         }
+        // Nor is it offered to whatever showed a key that is not the
+        // device's, by any other way to it.
+        if through
+            .extra
+            .get(crate::rust_session::FAR_KEY_REFUSED)
+            .and_then(Value::as_bool)
+            == Some(true)
+        {
+            run.log.push(format!(
+                "{} showed another host key than the one remembered for it; it was not tried directly",
+                target.host
+            ));
+            return Ok(through);
+        }
         run.log.push(format!(
             "the hop did not land ({}); reaching {} directly",
             through

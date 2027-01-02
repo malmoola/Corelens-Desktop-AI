@@ -735,6 +735,16 @@ const FORTI_OUTSIDE_TRANSACTION: &[(&str, &[&str])] = &[
     ("system wireless", &["mode"]),
 ];
 
+/// Whether `typed` names the block `path`, each word in full or shortened.
+fn shortened(typed: &[String], path: &str) -> bool {
+    let full: Vec<&str> = path.split_whitespace().collect();
+    typed.len() == full.len()
+        && typed
+            .iter()
+            .zip(&full)
+            .all(|(t, f)| t.len() >= 2 && f.starts_with(t.as_str()))
+}
+
 /// The first FortiOS line a change may not hold, and why: an `execute`,
 /// which acts rather than configures and cannot sit in a transaction; a
 /// setting a transaction cannot hold; and the save mode itself, which the
@@ -752,6 +762,14 @@ pub fn fortios_refused_line(commands: &[String]) -> Option<String> {
             "execute" => return Some(format!("`{shown}` runs a command rather than setting the configuration, and a configuration transaction holds only settings; propose only configuration lines")),
             "config" => {
                 let path = words[1..].join(" ");
+                // The unit completes a shortened word: what is refused by
+                // its name is looked for under every spelling of it.
+                let path = FORTI_OUTSIDE_TRANSACTION
+                    .iter()
+                    .map(|(p, _)| *p)
+                    .chain(["system global"])
+                    .find(|p| shortened(&words[1..], p))
+                    .map_or(path, str::to_string);
                 if FORTI_OUTSIDE_TRANSACTION.iter().any(|(p, only)| *p == path && only.is_empty()) {
                     return Some(format!("`config {path}` cannot be changed inside a configuration transaction (Fortinet's workspace mode), and Corelens changes FortiOS only in one; set it by hand"));
                 }
@@ -762,10 +780,10 @@ pub fn fortios_refused_line(commands: &[String]) -> Option<String> {
             }
             "set" | "unset" => {
                 let (Some(path), Some(key)) = (open.last(), words.get(1)) else { continue };
-                if path == "system global" && (key == "cfg-save" || key == "cfg-revert-timeout") {
+                if path == "system global" && ["cfg-save", "cfg-revert-timeout"].iter().any(|k| key.len() >= 5 && k.starts_with(key.as_str())) {
                     return Some(format!("`{shown}` changes how the unit saves its configuration, which the proposal read and the dialog states; set it by hand"));
                 }
-                if FORTI_OUTSIDE_TRANSACTION.iter().any(|(p, only)| p == path && only.contains(&key.as_str())) {
+                if FORTI_OUTSIDE_TRANSACTION.iter().any(|(p, only)| p == path && only.iter().any(|k| key.len() >= 3 && k.starts_with(key.as_str()))) {
                     return Some(format!("`{shown}` under `config {path}` cannot be changed inside a configuration transaction (Fortinet's workspace mode), and Corelens changes FortiOS only in one; set it by hand"));
                 }
             }
@@ -2428,6 +2446,25 @@ pub async fn save(cli: &mut Cli<'_, '_>, command: &str) -> Result<Vec<Exchange>,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_shortened_fortios_block_or_setting_is_refused_as_the_whole_word() {
+        for l in [
+            ["config sys glob", "set cfg-sav revert", "end"],
+            ["conf system global", "set vdom-adm enable", "end"],
+            ["config sys npu", "set x y", "end"],
+        ] {
+            let l: Vec<String> = l
+                .iter()
+                .map(|s| s.replacen("conf ", "config ", 1))
+                .collect();
+            assert!(fortios_refused_line(&l).is_some(), "{l:?}");
+        }
+        let fine: Vec<String> = ["config system global", "set hostname x", "end"]
+            .map(String::from)
+            .to_vec();
+        assert!(fortios_refused_line(&fine).is_none());
+    }
 
     #[test]
     fn no_procedure_claims_hardware_it_has_not_met() {

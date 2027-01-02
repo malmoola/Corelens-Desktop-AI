@@ -1670,7 +1670,7 @@ pub async fn run(
             host.source.kind()
         ),
     );
-    let store_keys = crate::discovery::load_host_keys(state)?;
+    let store_keys = crate::mcp::approved_host_keys(state)?;
     // How each device is reached: its login, a manager, SNMP.
     let (reach, kinds) = {
         let conn = state.db.lock().map_err(db_err)?;
@@ -1701,6 +1701,10 @@ pub async fn run(
     let online_advisories: std::sync::OnceLock<
         BTreeMap<String, corelens_diagnose::advisories::Online>,
     > = std::sync::OnceLock::new();
+    let newer_releases = {
+        let conn = state.db.lock().map_err(db_err)?;
+        crate::releases::newer(&conn, project_id, started).map_err(db_err)?
+    };
     let known_beside: std::sync::OnceLock<BTreeMap<String, Beside>> = std::sync::OnceLock::new();
     let sem = Arc::new(Semaphore::new(CONCURRENCY));
     let path_values = resolved.path.as_ref().map(|(_, v)| v.clone());
@@ -1784,6 +1788,7 @@ pub async fn run(
                 targeted,
                 budget,
                 online_advisories: online_advisories.get(),
+                newer_releases: Some(&newer_releases),
                 beside: known_beside.get(),
             },
         );
@@ -2921,15 +2926,12 @@ pub(crate) fn steps_now(
 }
 
 /// A report as the model is handed it. The report is kept whole for the
-/// window; while connected devices are closed to the AI, the endpoint MAC
-/// addresses and user names ISE gave it, and those of the run it is
-/// compared with, are masked everywhere they appear, the way the Meraki
-/// tools mask clients.
+/// window. The user names ISE gave it, and those of the run it is compared
+/// with, are masked everywhere they appear, the way the Meraki tools mask
+/// clients; the endpoint MAC addresses too while connected devices are
+/// closed to the AI.
 pub(crate) fn for_model(conn: &rusqlite::Connection, project: &str, report: &Report) -> String {
     let steps = steps_now(conn, report);
-    if crate::connected::ai_refused(conn).is_none() {
-        return corelens_diagnose::report::for_model_now(project, report, &steps);
-    }
     let mut ids = ise_identities(report);
     if let Some((_, previous)) = report
         .diff
@@ -2937,6 +2939,9 @@ pub(crate) fn for_model(conn: &rusqlite::Connection, project: &str, report: &Rep
         .and_then(|d| store::get(conn, &d.previous_id).ok().flatten())
     {
         ids.extend(ise_identities(&previous));
+    }
+    if crate::connected::ai_refused(conn).is_none() {
+        ids.retain(|id, _| corelens_meraki::troubleshoot::normal_mac(id).is_none());
     }
     match masked(report, &ids) {
         Some(r) => corelens_diagnose::report::for_model_now(project, &r, &steps),
@@ -2947,7 +2952,7 @@ pub(crate) fn for_model(conn: &rusqlite::Connection, project: &str, report: &Rep
 /// The endpoint MAC addresses and user names ISE answered in a report:
 /// its ISE findings' fields and the rows of its ISE devices' tables.
 fn ise_identities(report: &Report) -> BTreeMap<String, String> {
-    let mask = crate::mcp::meraki_tools::Mask { on: true };
+    let mask = crate::mcp::meraki_tools::Mask;
     let mut out = BTreeMap::new();
     let mut add = |fields: &BTreeMap<String, String>| {
         for (k, v) in fields {

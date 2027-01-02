@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type Pointer
 
 import { JobStateNote } from './JobStateNote';
 import { t } from '../i18n';
+import { ApiCertificates, SSH_KINDS } from './ApiCertificates';
 import { applyEvent, canCarryOn, costNote, diagnosisIdOf, groundingLine, isChatShortcut, itemsFromHistory, lacksKey, saysNoKey, tokens, withoutUnsent, withoutWaiting, type ChatItem, type KeyedProvider, type Table } from '../lib/aiChat';
 import { agreeToSend, agreementFor } from '../lib/aiConsent';
 import { CORNER, clampButton, clampSize, cornerRoom, inCorner, isDrag, nudgeSize, readPoint, readSize, resizeFrom, type Edge, type Point, type Size } from '../lib/aiChatFrame';
@@ -10,7 +11,7 @@ import { copyable, oneLine, type TerminalAttachment } from '../lib/copilot';
 import { fileStamp, saveExport, slug } from '../lib/exports';
 import { SavedTo } from './ShowInFolder';
 import { ipc, isDesktop, type AiSettingsDto, type AiUsage, type CiteResolved, type LibraryStatusDto } from '../lib/ipc';
-import { keepQuestion } from '../lib/unsentQuestion';
+import { keepQuestion, keptQuestion } from '../lib/unsentQuestion';
 import { useStore } from '../state/store';
 import { ChromeIcon, IconButton } from './chromeIcons';
 import { OpenAppSettings } from './OpenAppSettings';
@@ -417,22 +418,21 @@ export function AiChat({ room }: { room: number }) {
   // it is written, and let go once it is sent or cleared: however the chat is
   // left, it is there when the project is opened again.
   const boxOf = useRef<string | null>(null);
+  /** What is in the box was written by another panel, and the box was not
+   *  emptied since. Kept with it, so it is still so when it comes back. */
+  const drafted = useRef(false);
   useEffect(() => {
-    if (projectId && boxOf.current === projectId) keepQuestion(projectId, { text, context });
+    if (projectId && boxOf.current === projectId) keepQuestion(projectId, { text, context, drafted: drafted.current });
   }, [projectId, text, context]);
   // Before the box is this project's it is given what was kept for it.
   useEffect(() => {
     if (boxOf.current === projectId) return;
     boxOf.current = projectId;
+    drafted.current = projectId ? keptQuestion(projectId)?.drafted === true : false;
     setText(projectId ? useStore.getState().takeUnsentQuestion(projectId) : '');
   }, [projectId]);
   // A question another panel wrote for the engineer to send (or edit).
   const draft = useStore((s) => s.aiChatDraft);
-  /** What is in the box began as one of those, and was not cleared since. */
-  const drafted = useRef(false);
-  useEffect(() => {
-    if (!text) drafted.current = false;
-  }, [text]);
   useEffect(() => {
     if (draft === null) return;
     // eslint-disable-next-line react-hooks/set-state-in-effect -- takes a one-shot request, acts on it and clears it
@@ -554,7 +554,10 @@ export function AiChat({ room }: { room: number }) {
     const written = asked === undefined && drafted.current;
     const shown = terminal ? `${q}\n${t('copilot.attached', { what: terminal.label })}` : context ? `[About: ${context}]\n${q}` : q;
     setItems((list) => [...list, { kind: 'user', text: shown }]);
-    if (asked === undefined) setText('');
+    if (asked === undefined) {
+      setText('');
+      drafted.current = false;
+    }
     // The engineer's own question is always shown.
     pinned.current = true;
     try {
@@ -576,7 +579,13 @@ export function AiChat({ room }: { room: number }) {
         setProblem(said);
       }
       setItems((list) => withoutUnsent(list, shown));
-      if (asked === undefined) setText((now) => (now.trim() ? now : q));
+      if (asked === undefined) {
+        setText((now) => {
+          if (now.trim()) return now;
+          drafted.current = written;
+          return q;
+        });
+      }
     }
   };
 
@@ -747,6 +756,7 @@ export function AiChat({ room }: { room: number }) {
         />
       )}
       <JobStateNote changed={items.length} />
+      <ApiCertificates only={SSH_KINDS} watch={`${items.length}|${running}`} />
       <div
         className="cv-ai-chat-body"
         ref={body}
@@ -816,7 +826,10 @@ export function AiChat({ room }: { room: number }) {
           // disabled box is the window's, and was taken for the diagram's.
           readOnly={!isDesktop}
           placeholder={t('aiChat.placeholder')}
-          onChange={(e) => setText(e.target.value)}
+          onChange={(e) => {
+            if (!e.target.value) drafted.current = false;
+            setText(e.target.value);
+          }}
           onKeyDown={(e) => {
             if (e.key === 'Enter' && !e.shiftKey) {
               e.preventDefault();

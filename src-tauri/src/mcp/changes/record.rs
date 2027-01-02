@@ -33,6 +33,7 @@ use super::*;
 use super::{ledger, redact, store, ChangeStatus};
 use crate::commands::{open_project, AppState};
 use crate::db;
+use crate::mcp::audit::one_line;
 use crate::vault_commands::db_err;
 
 type CmdResult<T> = Result<T, String>;
@@ -574,6 +575,11 @@ fn text(v: &Value) -> String {
     }
 }
 
+/// A value in a line of its own of the record: one line, whoever wrote it.
+fn word(v: &Value) -> String {
+    one_line(&text(v))
+}
+
 fn hash_or_none(v: &Value) -> String {
     if v.is_null() {
         "none: no configuration was read, or what was read was withheld".into()
@@ -601,29 +607,29 @@ pub fn markdown(r: &Value) -> String {
     let mut o = String::new();
     o.push_str(&format!(
         "# Change record {} - {}\n\n",
-        text(&r["change"]["id"]),
-        text(&r["project"]["name"])
+        word(&r["change"]["id"]),
+        word(&r["project"]["name"])
     ));
     o.push_str(&format!(
         "Made {} from the project's ledger. {}\n\n",
         when(r["generatedMs"].as_i64().unwrap_or(0)),
-        text(&r["times"])
+        word(&r["times"])
     ));
     o.push_str("## Request\n\n");
     o.push_str(&format!(
         "- Reason: {}\n- Ticket: {}\n- Class: {}\n- Window: {}\n- Given by: {}\n",
-        text(&r["change"]["reason"]),
-        text(&r["request"]["ticket"]),
-        text(&r["request"]["changeType"]),
-        text(&r["request"]["window"]),
-        text(&r["request"]["by"])
+        word(&r["change"]["reason"]),
+        word(&r["request"]["ticket"]),
+        word(&r["request"]["changeType"]),
+        word(&r["request"]["window"]),
+        word(&r["request"]["by"])
     ));
     o.push_str(&format!(
         "- Requester: {} ({})\n- Proposed: {}\n- Final state: {}\n\n",
-        text(&r["requester"]["proposer"]),
-        text(&r["requester"]["source"]),
+        word(&r["requester"]["proposer"]),
+        word(&r["requester"]["source"]),
         when(r["change"]["proposedMs"].as_i64().unwrap_or(0)),
-        text(&r["change"]["finalState"])
+        word(&r["change"]["finalState"])
     ));
     o.push_str("## Approval\n\n");
     let a = &r["approver"];
@@ -632,31 +638,31 @@ pub fn markdown(r: &Value) -> String {
     } else {
         o.push_str(&format!(
             "- Decided by: {} (OS account {}) at {}\n",
-            text(&a["decidedBy"]),
-            text(&a["osAccount"]),
+            word(&a["decidedBy"]),
+            word(&a["osAccount"]),
             when(a["atMs"].as_i64().unwrap_or(0))
         ));
         if !a["secondApprover"].is_null() {
             o.push_str(&format!(
                 "- Second approver: {}\n",
-                text(&a["secondApprover"])
+                word(&a["secondApprover"])
             ));
         }
         o.push_str(&format!(
             "- Approved devices (numbers): {}\n- Name typed for: {}\n- Note: {}\n\n",
-            text(&a["approvedSeqs"]),
-            text(&a["nameTypedFor"]),
-            text(&a["note"])
+            word(&a["approvedSeqs"]),
+            word(&a["nameTypedFor"]),
+            word(&a["note"])
         ));
     }
     for d in r["devices"].as_array().into_iter().flatten() {
         o.push_str(&format!(
             "## Device {} ({}, {})\n\n",
-            text(&d["device"]),
+            word(&d["device"]),
             ledger_place(d),
-            text(&d["platform"])
+            word(&d["platform"])
         ));
-        o.push_str(&format!("- Risk: {} - {}\n- Configuration before, SHA-256 of the redacted snapshot: {}\n- Configuration after, SHA-256 of the redacted read: {}\n- Outcome: {} - {}\n\n", text(&d["risk"]), text(&d["summary"]), hash_or_none(&d["configBeforeSha256"]), hash_or_none(&d["configAfterSha256"]), text(&d["outcome"]["status"]), text(&d["outcome"]["message"])));
+        o.push_str(&format!("- Risk: {} - {}\n- Configuration before, SHA-256 of the redacted snapshot: {}\n- Configuration after, SHA-256 of the redacted read: {}\n- Outcome: {} - {}\n\n", word(&d["risk"]), word(&d["summary"]), hash_or_none(&d["configBeforeSha256"]), hash_or_none(&d["configAfterSha256"]), word(&d["outcome"]["status"]), word(&d["outcome"]["message"])));
         o.push_str(&format!(
             "### Lines approved\n\n```text\n{}```\n\n",
             fence(&lines_of(&d["commands"]))
@@ -672,7 +678,7 @@ pub fn markdown(r: &Value) -> String {
         if !d["timer"].is_null() {
             o.push_str(&format!(
                 "### Device timer\n\n- {}\n- Confirm by: {}\n\n",
-                text(&d["timer"]),
+                word(&d["timer"]),
                 d["confirmByMs"].as_i64().map(when).unwrap_or_default()
             ));
         }
@@ -690,8 +696,8 @@ pub fn markdown(r: &Value) -> String {
                 o.push_str(&format!(
                     "- {} {} {}\n",
                     when(x["atMs"].as_i64().unwrap_or(0)),
-                    text(&x["kind"]),
-                    fence(&text(&x["body"]).replace('\n', " "))
+                    word(&x["kind"]),
+                    fence(&word(&x["body"]))
                 ));
             }
             o.push('\n');
@@ -711,8 +717,8 @@ pub fn markdown(r: &Value) -> String {
             o.push_str(&format!(
                 "{} {} {}\n> {}\n{}\n",
                 when(x["atMs"].as_i64().unwrap_or(0)),
-                text(&x["step"]),
-                text(&x["device"]),
+                word(&x["step"]),
+                word(&x["device"]),
                 fence(&text(&x["command"])),
                 fence(said.trim_end())
             ));
@@ -726,14 +732,14 @@ pub fn markdown(r: &Value) -> String {
         let second = if second.is_null() {
             String::new()
         } else {
-            format!("- Second approver: {}\n", text(second))
+            format!("- Second approver: {}\n", word(second))
         };
-        o.push_str(&format!("## {} {}\n\n- Mechanism: {}\n- Decided by: {} (OS account {})\n{second}- Outcome: {}\n\n```text\n", text(&c["kind"]), text(&c["change"]), text(&c["mechanism"]), text(&c["decision"]["decidedBy"]), text(&c["decision"]["osAccount"]), text(&c["outcome"]["body"]["status"])));
+        o.push_str(&format!("## {} {}\n\n- Mechanism: {}\n- Decided by: {} (OS account {})\n{second}- Outcome: {}\n\n```text\n", word(&c["kind"]), word(&c["change"]), word(&c["mechanism"]), word(&c["decision"]["decidedBy"]), word(&c["decision"]["osAccount"]), word(&c["outcome"]["body"]["status"])));
         sent(&mut o, &c["exchanges"]);
         o.push_str("```\n\n");
     }
     let l = &r["ledger"];
-    o.push_str(&format!("## Ledger\n\n- Chain: {}\n- Records checked: {}, through record {}\n- Head: {} {}\n- Signing key fingerprint (SHA-256 of the public key): {}\n", text(&l["chain"]), text(&l["records"]), text(&l["throughSeq"]), text(&l["headSeq"]), text(&l["headHash"]), text(&l["signingKeyFingerprint"])));
+    o.push_str(&format!("## Ledger\n\n- Chain: {}\n- Records checked: {}, through record {}\n- Head: {} {}\n- Signing key fingerprint (SHA-256 of the public key): {}\n", word(&l["chain"]), word(&l["records"]), word(&l["throughSeq"]), word(&l["headSeq"]), word(&l["headHash"]), word(&l["signingKeyFingerprint"])));
     o
 }
 
@@ -1056,38 +1062,42 @@ pub(crate) fn for_export(mut c: Change, secrets: &redact::Secrets) -> Change {
 }
 
 pub fn export_md(project: &str, changes: &[Change]) -> String {
-    let mut out = format!("# Configuration changes — {project}\n\nEvery change an AI assistant proposed through Corelens Desktop AI, what the engineer decided, and what happened. Passwords, keys and community strings are removed. Oldest first; {}.\n\n", counted(changes.len(), "change", "changes"));
+    let mut out = format!("# Configuration changes — {}\n\nEvery change an AI assistant proposed through Corelens Desktop AI, what the engineer decided, and what happened. Passwords, keys and community strings are removed. Oldest first; {}.\n\n", one_line(project), counted(changes.len(), "change", "changes"));
     for c in changes {
         out.push_str(&format!(
             "## {} — change {} ({})\n\n- Proposed by: {} ({})\n- Reason: {}\n- Status: {}\n",
             when(c.created_ms),
             c.id,
             kind_words(c.kind),
-            c.proposer,
-            c.source,
-            c.reason.replace('\n', " "),
+            one_line(&c.proposer),
+            one_line(&c.source),
+            one_line(&c.reason),
             describe_status(c.status)
         ));
         if let Some(p) = &c.parent {
             out.push_str(&format!("- About: change {}, device {}\n", p.id, p.seq + 1));
         }
         if let Some(d) = c.decided_ms {
-            out.push_str(&format!("- Decided: {} by {}\n", when(d), c.decided_by));
+            out.push_str(&format!(
+                "- Decided: {} by {}\n",
+                when(d),
+                one_line(&c.decided_by)
+            ));
         }
         if !c.note.is_empty() {
-            out.push_str(&format!("- Note: {}\n", c.note));
+            out.push_str(&format!("- Note: {}\n", one_line(&c.note)));
         }
         out.push('\n');
         for t in &c.targets {
             out.push_str(&format!(
                 "### {} ({}, {})\n\n- Risk: {:?} — {}\n- Outcome: {} — {}\n",
-                t.device,
-                t.place(),
+                one_line(&t.device),
+                one_line(&t.place()),
                 t.platform_name,
                 t.assessment.class,
-                t.assessment.summary,
+                one_line(&t.assessment.summary),
                 describe_target(t.status),
-                t.message
+                one_line(&t.message)
             ));
             for h in &t.assessment.hard_blocks {
                 out.push_str(&format!(
@@ -1098,7 +1108,7 @@ pub fn export_md(project: &str, changes: &[Change]) -> String {
             }
             out.push_str("\nCommands:\n\n```text\n");
             for l in &t.commands {
-                out.push_str(&format!("{l}\n"));
+                out.push_str(&format!("{}\n", fence(l)));
             }
             out.push_str("```\n\n");
             let diffs = if t.actual.is_empty() {
@@ -1127,7 +1137,7 @@ pub fn export_md(project: &str, changes: &[Change]) -> String {
                     for e in ex {
                         out.push_str(&format!(
                             "> {}\n{}\n",
-                            e.command,
+                            fence(&e.command),
                             e.output.trim_end().replace("```", "'''")
                         ));
                     }

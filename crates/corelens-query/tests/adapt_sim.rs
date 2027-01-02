@@ -200,6 +200,7 @@ fn diagnosed(net: &Network) -> Report {
         targeted: false,
         budget: None,
         online_advisories: None,
+        newer_releases: None,
         beside: None,
     };
     corelens_diagnose::diagnose(lib, &run)

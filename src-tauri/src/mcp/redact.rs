@@ -261,7 +261,7 @@ fn shapes() -> &'static [Regex] {
             r(r#"(?i)[?&](?:key|api_?key|api-key|access_token|token|password|passwd|pwd|secret|client_secret|sig|signature|auth)=(?P<v>[^&\s"'<>#]+)"#),
             r(r#"(?i)\b[a-z][a-z0-9+.-]*://[^/\s:@"']+:(?P<v>[^@\s/"']+)@"#),
             // A secret's field in JSON.
-            r(r#"(?i)"[\w .-]*(?:password|passwd|passphrase|passkey|secret|api[_-]?key|token|psk|private[_-]?key|shared[_-]?key|auth[_-]?key|key[_-]?string|community)[\w .-]*"\s*:\s*"(?P<v>(?:[^"\\]|\\.)*)""#),
+            r(r#"(?i)"[\w .-]*(?:password|passwd|passphrase|passkey|secret|api[_-]?key|token|psk|private[_-]?key|shared[_-]?key|auth[_-]?key|reg[_-]?key|key[_-]?string|auth[_-]?pass|priv[_-]?pass|community)[\w .-]*"\s*:\s*"(?P<v>(?:[^"\\]|\\.)*)""#),
         ]
     })
 }
@@ -320,16 +320,21 @@ fn key_blocks(text: &str) -> String {
 
 fn word_bounded(text: &str, secret: &str, mark: &str) -> String {
     // A secret too short to replace everywhere without wrecking the text is
-    // replaced where it stands alone.
-    let re = Regex::new(&format!(
-        r"(^|[^A-Za-z0-9]){}($|[^A-Za-z0-9])",
-        regex::escape(secret)
-    ))
-    .expect("an escaped literal");
-    re.replace_all(text, |c: &regex::Captures| {
-        format!("{}{mark}{}", &c[1], &c[2])
-    })
-    .into_owned()
+    // replaced where it stands alone. What stands beside it is looked at and
+    // not taken, so two with one separator between them are both found.
+    let alone = |c: Option<char>| !c.is_some_and(|c| c.is_ascii_alphanumeric());
+    let mut out = String::with_capacity(text.len());
+    let mut from = 0;
+    for (at, _) in text.match_indices(secret) {
+        let end = at + secret.len();
+        if alone(text[..at].chars().next_back()) && alone(text[end..].chars().next()) {
+            out.push_str(&text[from..at]);
+            out.push_str(mark);
+            from = end;
+        }
+    }
+    out.push_str(&text[from..]);
+    out
 }
 
 /// The text with the shapes of secrets removed (keys, hashes, API keys) —
@@ -832,6 +837,13 @@ pub fn gate_keeping_lines(text: &str, secrets: &Secrets) -> Vec<String> {
         .collect()
 }
 
+/// `text` with what [`gate`] removes taken out, in the same order, and no
+/// judgement of what is left: for a caller that puts its own text around
+/// the lines and passes them through the gate after.
+pub fn without_secrets(text: &str, secrets: &Secrets) -> String {
+    cleaned(text, secrets)
+}
+
 /// A vault secret as JSON writes it, where that differs: with a quote or a
 /// backslash in it, the value itself is nowhere in the encoded text.
 fn in_json(secret: &str) -> Option<String> {
@@ -1074,6 +1086,15 @@ mod canary;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_short_secret_is_found_twice_with_one_separator_between() {
+        let s = Secrets::new(vec!["ab1".into()]);
+        for t in ["ab1 ab1", "ab1/ab1", "x ab1 ab1 ab1 y", "ab1"] {
+            assert!(!gate(t, &s).unwrap().contains("ab1"), "{t}");
+        }
+        assert_eq!(gate("cab1 ab12", &s).unwrap(), "cab1 ab12");
+    }
 
     // A text is cleaned more than once on its way out (whole, before it is
     // cut into parts, and each part again when it is sent): a person keeps

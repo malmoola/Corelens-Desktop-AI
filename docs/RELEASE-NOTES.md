@@ -2,6 +2,51 @@
 
 Newest first.
 
+## 2.36.2 — 2027-01-01
+
+**Added**
+- **Is there a newer release for a firewall?** Inventory's **Check for newer
+  releases** asks each FortiGate and Palo Alto firewall which releases it is
+  offered and shows the newest one in the train it runs. Ask AI answers the
+  same for one firewall, and a diagnosis mentions what was found in the last
+  30 days. Nothing is installed.
+
+**Changed**
+- **A new SSH login goes only to devices it is chosen for.** Untick **Only
+  where chosen** beside it to have it tried in turn on other devices. Logins
+  you saved before stay as they were; a notice offers to change them all. A
+  discovery or a backup says how many logins it tries.
+- **SSH to a device with no login of its own tries every saved login**, the
+  one it accepted last time first. A device met for the first time is offered
+  one; connect again for the rest.
+- **Ask AI and Diagnose network send no login to a device met for the first
+  time.** Its SSH host key waits for your approval first.
+- **An attachment on another computer asks before it is opened**, naming that
+  computer.
+- More values are masked in what an assistant reads, in the activity record
+  and in exports, and more proposed changes are rated by what they reach.
+- **With the vault locked, an assistant is not given stored configurations,
+  command output or documents**: a saved password in them could not be masked.
+- **User names from ISE, and Meraki client names, are always masked for the
+  AI**, a local model included. It finds a Meraki client by its whole name,
+  MAC or IP address, no longer by a part of the name.
+- **A device reached through another one is held to its SSH host key in a
+  collection too**, as in a crawl. If the key is not the one remembered, the
+  login is not sent to it another way; clear the old key if the device was
+  replaced.
+- **Ask AI reads less from Windows servers on its own**: reads that name a
+  path in a roundabout way, another computer or another domain are proposed
+  to you instead.
+- **A project's ledger export** leaves out the content of the application's
+  records about other workspaces. Their hashes stay, so the file verifies.
+
+**Fixed**
+- **Changes through a cloud-delivered FMC** went to an address Cisco does not
+  serve. They now use the one in Cisco's published API. Not yet tried on a
+  live tenant.
+- **The terminal keeps its place** when you leave it and come back: at the
+  newest line, or at the line you had scrolled up to.
+
 ## 2.36.1 — 2026-12-31
 
 Windows servers are reached over SSH. For Windows and macOS.

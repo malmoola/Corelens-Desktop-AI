@@ -10,7 +10,8 @@
 import { useCallback, useState } from 'react';
 
 import { t } from '../i18n';
-import { ipc, isDesktop } from '../lib/ipc';
+import { isDesktop } from '../lib/ipc';
+import { openFile } from '../lib/openFile';
 import { statusWrittenPath, useStore } from '../state/store';
 
 export function ShowInFolder({
@@ -31,7 +32,7 @@ export function ShowInFolder({
       data-action="show-in-folder"
       onClick={() => {
         // A folder moved or deleted since is said, not swallowed.
-        ipc.openAttachment(path, true).catch((e: unknown) =>
+        openFile(path, true).catch((e: unknown) =>
           useStore.getState().setStatusMessage(e instanceof Error ? e.message : String(e)),
         );
       }}

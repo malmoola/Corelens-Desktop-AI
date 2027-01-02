@@ -2836,6 +2836,10 @@ impl corelens_collect::pool::Coordinator for Collecting<'_> {
                 "host key seen for the first time and now remembered: {key}"
             ));
         }
+        // What the engine met on a hop it put in the store itself.
+        if job.target.via.iter().any(|v| !v.is_jump_server()) {
+            crate::discovery::persist_host_keys_to(self.state, self.host_keys);
+        }
         if let (true, Some(key), Some(jump)) = (
             run.jump_host_key_first_seen,
             run.jump_host_key.clone(),
@@ -4250,6 +4254,7 @@ fn begin_collection(
     };
     // The same host-key store the crawl and the terminal use.
     let host_keys = crate::discovery::load_host_keys(&state)?;
+    let location = location.with_host_keys(std::sync::Arc::clone(&host_keys));
     // Everything typed that can be refused is read before the run is
     // written down, so a subnet that is not one refuses the run and leaves
     // none behind. A subnet too large to sweep is refused here as well.
@@ -7385,6 +7390,8 @@ mod tests {
     async fn collected_campus() -> (corelens_sim::Network, AppState, corelens_sim::Simulator) {
         let net = crate::diagnose::score::network("campus");
         let sim = corelens_sim::Simulator::start(&net, None, 0).await.unwrap();
+        // Collected before, so their keys are the project's.
+        crate::mcp::fake_keys::approve_all(&sim);
         let state = crate::mcp::roundtrip::app_state_as("unused", true);
         cdb::open_run(
             &state.db.lock().unwrap(),
@@ -7613,6 +7620,8 @@ mod tests {
         let sim = corelens_sim::Simulator::start(&net, Some(&fault), port)
             .await
             .unwrap();
+        // Collected before, so their keys are the project's.
+        crate::mcp::fake_keys::approve_all(&sim);
         let r = crate::diagnose::score::run_on(
             &state,
             sim.port(),
@@ -7784,6 +7793,8 @@ mod tests {
         // at the end logs in with.
         let net = crate::diagnose::score::network("campus");
         let sim = corelens_sim::Simulator::start(&net, None, 0).await.unwrap();
+        // Collected before, so their keys are the project's.
+        crate::mcp::fake_keys::approve_all(&sim);
         // An unlocked vault holding the login the diagnosis below uses.
         let state = crate::mcp::roundtrip::app_state_as("unused", true);
         cdb::open_run(

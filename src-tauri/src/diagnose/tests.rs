@@ -441,6 +441,7 @@ fn judged(devices: &[DeviceInput]) -> Report {
             targeted: false,
             budget: None,
             online_advisories: None,
+            newer_releases: None,
             beside: None,
         },
     )
@@ -2968,9 +2969,11 @@ fn ise_identities_are_masked_for_the_model_while_connected_devices_are_closed_to
     let text = for_model(&conn, "Lab", &later);
     assert!(text.contains("resolved"), "{text}");
     assert!(!seen(&text), "{text}");
-    // Opened to the AI, the model reads it as it is.
+    // Opened to the AI, the model reads the address, and still no user name.
     db::set_setting(&conn, crate::connected::AI_TOOLS_KEY, Some("1")).unwrap();
-    assert!(seen(&for_model(&conn, "Lab", &kept)));
+    let text = for_model(&conn, "Lab", &kept).to_ascii_lowercase();
+    assert!(text.contains("aa:bb:cc:00:11:22"), "{text}");
+    assert!(!text.contains("fixture.person"), "{text}");
 }
 
 /// An AI set to diagnose only may run a diagnosis, but its fix plan is

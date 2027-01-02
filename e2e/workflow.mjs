@@ -7,7 +7,7 @@
 //
 //     npm run dev            # in another terminal
 //     node e2e/workflow.mjs
-import { chromium, settle, openSettingsSection } from "./harness.mjs";
+import { chromium, settle, openSettingsSection, answerAsk } from "./harness.mjs";
 import { walkKeyboard, stayedInside } from "./kept-keyboard.mjs";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
@@ -326,7 +326,26 @@ check("a file can be attached by its path, named from the file", await st(() => 
 await attach.locator("button", { hasText: /^Show in folder$/ }).click();
 await settle(page);
 const opened = await st(() => window.__calls.filter((c) => c.cmd === "open_attachment").at(-1)?.args);
-check("and shown in its folder through the app", JSON.stringify(opened) === JSON.stringify({ path: "/srv/site-docs/core-rack.pdf", reveal: true }), JSON.stringify(opened));
+check("and shown in its folder through the app", JSON.stringify(opened) === JSON.stringify({ path: "/srv/site-docs/core-rack.pdf", reveal: true, network: false }), JSON.stringify(opened));
+// One on another computer is asked about, and opened only on a yes.
+{
+  await st(() => {
+    const was = window.__TAURI_INTERNALS__.invoke;
+    window.__TAURI_INTERNALS__.invoke = (cmd, args) => {
+      const r = was(cmd, args);
+      return cmd === "open_attachment" && !args.network ? Promise.resolve("files.example.test") : r;
+    };
+  });
+  const sent = () => st(() => window.__calls.filter((c) => c.cmd === "open_attachment" && c.args.network).length);
+  for (const yes of [false, true]) {
+    await attach.locator("button", { hasText: /^Open$/ }).click();
+    await settle(page);
+    const before = await sent();
+    const asked = await answerAsk(page, yes);
+    await settle(page);
+    check(`a file on another computer is asked about, and ${yes ? "opened on a yes" : "left alone on a no"}`, before === 0 && /files\.example\.test/.test(asked ?? "") && (await sent()) === (yes ? 1 : 0), asked ?? "no question");
+  }
+}
 
 // ------------------------------------------------------------ ports
 await st(() => {

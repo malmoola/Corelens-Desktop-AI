@@ -47,13 +47,22 @@ fn words(command: &str) -> Vec<String> {
 /// Whether the command turns debugging off.
 fn debug_off(w: &[String]) -> bool {
     let at = |i: usize| w.get(i).map_or("", String::as_str);
-    (at(0).starts_with("un") && is(at(0), "undebug", 1))
-        || (at(0) == "no" && is(at(1), "debug", 3))
+    // A condition limits what a running debug prints: taking it away stops
+    // none, and lets it print about everything.
+    let limit = |i: usize| is(at(i), "condition", 3);
+    (at(0).starts_with("un") && is(at(0), "undebug", 1) && !limit(1))
+        || (at(0) == "no" && is(at(1), "debug", 3) && !limit(2))
         || (is(at(0), "diagnose", 2)
             && is(at(1), "debug", 2)
             && (is(at(2), "reset", 3) || is(at(2), "disable", 3)))
         // PAN-OS: `debug dataplane packet-diag set log off`.
-        || (is(at(0), "debug", 3) && w.last().is_some_and(|x| x == "off"))
+        || (is(at(0), "debug", 3)
+            && at(1) == "dataplane"
+            && at(2) == "packet-diag"
+            && at(3) == "set"
+            && matches!(at(4), "log" | "capture")
+            && at(5) == "off"
+            && w.len() == 6)
 }
 
 /// Whether the command turns debugging on, or starts it printing.
@@ -89,8 +98,16 @@ fn refusal(command: &str) -> Option<String> {
     if first == "admin" && w.len() > 1 {
         return refusal(command.trim_start()[5..].trim_start());
     }
-    let startup = |x: &str| is(x, "startup-config", 2) || x.starts_with("nvram:");
-    let running = |x: &str| is(x, "running-config", 2) || x.starts_with("system:");
+    // The startup configuration is a file as well on some platforms, under
+    // its own name on whichever file system.
+    let file =
+        |x: &str, name: &str| x.contains([':', '/']) && x.rsplit([':', '/']).next() == Some(name);
+    let startup = |x: &str| {
+        is(x, "startup-config", 1) || x.starts_with("nvram:") || file(x, "startup-config")
+    };
+    let running = |x: &str| {
+        is(x, "running-config", 1) || x.starts_with("system:") || file(x, "running-config")
+    };
     // Saving, whichever way it is spelled; `write erase` is not a save.
     if is(first, "write", 2) && !is(at(1), "erase", 1) {
         return Some(SAVES.into());
@@ -179,7 +196,7 @@ fn refusal(command: &str) -> Option<String> {
     ];
     if SESSIONS.iter().any(|(s, least)| is(first, s, *least))
         || first.starts_with("python")
-        || (is(first, "start", 3) && is(at(1), "shell", 2))
+        || (is(first, "start", 2) && is(at(1), "shell", 2))
         || (first == "system" && is(at(1), "support", 3))
         || (execute && (is(at(1), "ssh", 2) || is(at(1), "telnet", 2)))
         || (is(first, "request", 3) && w.iter().any(|x| is(x, "shell", 3)))
@@ -191,7 +208,7 @@ fn refusal(command: &str) -> Option<String> {
     // know them by.
     if is(first, "more", 2)
         || matches!(first, "type" | "cat" | "fnsysctl")
-        || (first == "file" && is(at(1), "show", 1))
+        || (is(first, "file", 2) && is(at(1), "show", 1))
     {
         return Some("it prints a file, which can hold keys in a form Corelens does not recognise to remove. Read the configuration with get_config or run_show_command".into());
     }
@@ -270,26 +287,44 @@ fn names_any(w: &[String], names: &[&str]) -> bool {
         .any(|x| x.split('-').any(|part| names.contains(&part)))
 }
 
+/// [`names_any`], with the words after a verb that acts taken shortened as
+/// well: a device completes them.
+fn acts_on(w: &[String], names: &[&str]) -> bool {
+    let verb = w
+        .first()
+        .is_some_and(|f| is(f, "execute", 1) || is(f, "request", 3));
+    names_any(w, names)
+        || (verb
+            && w[1..]
+                .iter()
+                .any(|x| x.len() >= 3 && names.iter().any(|n| n.starts_with(x.as_str()))))
+}
+
 /// Whether the command takes the device, or this session to it, away.
 fn drops(w: &[String]) -> Option<&'static str> {
-    // One that was scheduled, called off.
-    if names_any(w, &["cancel"]) {
+    // One that was scheduled, called off; `cancel` elsewhere on the line can
+    // be the reason given for a restart.
+    if calls_off(w) {
         return None;
     }
-    if w.first().is_some_and(|x| is(x, "reload", 3))
-        || names_any(w, &["reload", "reboot", "restart"])
+    if w.first().is_some_and(|x| is(x, "reload", 3)) || acts_on(w, &["reload", "reboot", "restart"])
     {
         return Some("restarts the device or a part of it: traffic through it stops until it is back, and configuration that was not saved is lost");
     }
-    if names_any(w, &["shutdown", "poweroff", "halt", "power"]) {
+    if acts_on(w, &["shutdown", "poweroff", "halt", "power"]) {
         return Some("turns the device or a part of it off: someone may have to go to it to turn it on again");
     }
-    if names_any(w, &["failover", "switchover", "failback"]) {
+    if acts_on(w, &["failover", "switchover", "failback"]) {
         return Some(
             "moves traffic to another unit: sessions can drop, and this session with them",
         );
     }
     None
+}
+
+/// Whether the whole command is the calling off of a scheduled restart.
+fn calls_off(w: &[String]) -> bool {
+    w.len() == 2 && is(&w[0], "reload", 3) && w[1] == "cancel"
 }
 
 /// What the command can do to the device, where it is a restart, an erase
@@ -310,7 +345,7 @@ fn cuts_off(command: &str) -> Option<&'static str> {
         || is(first, "format", 4)
         || is(first, "delete", 3)
         || is(first, "write", 2)
-        || names_any(
+        || acts_on(
             &w,
             &[
                 "erase",
@@ -338,7 +373,7 @@ fn light(command: &str) -> bool {
             || (at(1) == "mac" && at(2).starts_with("addr")));
     clears
         || debug_off(&w)
-        || (is(at(0), "reload", 3) && at(1) == "cancel")
+        || calls_off(&w)
         || is(at(0), "terminal", 4)
         || (at(0) == "no" && is(at(1), "terminal", 4))
         || chat::precheck(&chat::written_out(command)).is_ok()
@@ -874,6 +909,42 @@ async fn send_on(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_shortened_or_dressed_up_command_is_still_known() {
+        for c in [
+            "copy r s",
+            "copy flash:x flash:startup-config",
+            "st sh command id",
+            "fi show /config/x.gz",
+        ] {
+            assert!(refusal(c).is_some(), "{c}");
+        }
+        for c in [
+            "execute reb",
+            "execute factoryr",
+            "request system zero",
+            "reload in 1 cancel",
+        ] {
+            assert!(cuts_off(c).is_some(), "{c}");
+        }
+        assert!(cuts_off("reload cancel").is_none() && light("reload cancel"));
+        for c in [
+            "no debug condition interface Gi1",
+            "undebug condition 1",
+            "debug dataplane packet-diag set filter off",
+            "debug x | save off",
+        ] {
+            assert!(!light(c), "{c}");
+        }
+        for c in [
+            "no debug all",
+            "undebug all",
+            "debug dataplane packet-diag set log off",
+        ] {
+            assert!(light(c), "{c}");
+        }
+    }
 
     fn one(c: &str) -> Result<Vec<String>, String> {
         normalise_commands(&[c.to_string()])

@@ -215,6 +215,22 @@ pub fn check(
                     line.trim()
                 ));
             }
+            // Another secret on the line goes out of the shown text with the
+            // typed one, and would be sent unseen.
+            let beside = match (read_hides, shown) {
+                (Some(s), _) => as_read[taken_out(as_read, s)].to_string(),
+                (None, Ok(s)) => sampled[n][taken_out(&sampled[n], s)].to_string(),
+                _ => String::new(),
+            };
+            let other = beside
+                .split(|c: char| c.is_whitespace() || c == '\u{1}' || "\"';".contains(c))
+                .find(|w| !w.is_empty() && !w.contains(SAMPLE) && !says_how(w));
+            if let Some(other) = other {
+                return Err(format!(
+                    "`{}` was refused: besides the value typed at approval it sets another password, key or community string, given with the proposal. A line takes one secret, typed at approval. Set the other by hand.",
+                    gate_shown(&line.replace(other, redact::MARK), secrets)
+                ));
+            }
             continue;
         }
         // A line the gate cannot make safe at all is refused where the
@@ -251,6 +267,58 @@ pub fn check(
         }
     }
     Ok(slots)
+}
+
+/// Whether a word beside a secret says how it is used or written, and is no
+/// secret: a protocol, a key size, a type digit, an access right.
+fn says_how(word: &str) -> bool {
+    let w = word.to_ascii_lowercase();
+    word.len() <= 3 && word.chars().all(|c| c.is_ascii_digit())
+        || matches!(
+            w.as_str(),
+            "auth"
+                | "priv"
+                | "md5"
+                | "sha"
+                | "sha1"
+                | "sha224"
+                | "sha256"
+                | "sha384"
+                | "sha512"
+                | "sha-1"
+                | "sha-224"
+                | "sha-256"
+                | "sha-384"
+                | "sha-512"
+                | "sha-2"
+                | "hmac-sha-1"
+                | "hmac-sha-256"
+                | "hmac-sha-384"
+                | "hmac-sha-512"
+                | "des"
+                | "3des"
+                | "aes"
+                | "aes-128"
+                | "aes-192"
+                | "aes-256"
+                | "aes128"
+                | "aes192"
+                | "aes256"
+                | "encrypted"
+                | "clear"
+                | "plaintext"
+                | "hex"
+                | "ascii"
+                | "ro"
+                | "rw"
+                | "access"
+                | "key"
+                | "password"
+                | "secret"
+                | "community"
+                | "localizedkey"
+                | "enc"
+        )
 }
 
 /// A line as a refusal may quote it: through the gate.
@@ -405,6 +473,31 @@ mod tests {
             fill(&c, &[(2, "fixture-typed")])[2],
             "set description fixture-typed"
         );
+    }
+
+    /// A second secret beside the typed one leaves the shown line with it.
+    #[test]
+    fn a_line_with_a_typed_value_sets_no_other_secret() {
+        let both = lines(&[&format!(
+            "snmp-server user U G v3 auth sha EXAMPLE-KNOWN priv aes 128 {SLOT}"
+        )]);
+        let why = check(&both, "", &none()).unwrap_err();
+        assert!(
+            why.contains("besides the value typed") && !why.contains("EXAMPLE-KNOWN"),
+            "{why}"
+        );
+        for one in [
+            format!("snmp-server user U G v3 auth sha {SLOT}"),
+            format!("snmp-server community {SLOT} RO"),
+            format!("username ops secret 0 {SLOT}"),
+            format!("set psksecret {SLOT}"),
+        ] {
+            assert_eq!(
+                check(&lines(&[&one]), "", &none()).unwrap(),
+                vec![0],
+                "{one}"
+            );
+        }
     }
 
     #[test]

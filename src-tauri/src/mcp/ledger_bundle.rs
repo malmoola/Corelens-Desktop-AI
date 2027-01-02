@@ -161,6 +161,11 @@ fn continues(c: char) -> bool {
 /// Where `needle` stands on its own in `text`, ignoring ASCII case, as
 /// byte ranges that do not overlap.
 fn found(text: &str, needle: &str) -> Vec<(usize, usize)> {
+    found_between(text, needle, continues)
+}
+
+/// [`found`], with what continues a name given.
+fn found_between(text: &str, needle: &str, continues: fn(char) -> bool) -> Vec<(usize, usize)> {
     let (h, n) = (text.as_bytes(), needle.as_bytes());
     let mut out = Vec::new();
     if n.is_empty() || n.len() > h.len() {
@@ -191,8 +196,18 @@ fn redact_text(text: &str, scope: &Scope) -> Option<String> {
     let overlaps = |a: (usize, usize), b: &(usize, usize)| a.0 < b.1 && b.0 < a.1;
     let mut cuts: Vec<(usize, usize, &str)> = Vec::new();
     for (token, mark) in &scope.foreign {
-        for span in found(text, token) {
-            if !kept.iter().any(|k| overlaps(span, k))
+        // A name is often the first part of a longer one, a host's or a
+        // ticket's. One of this workspace's own is left whole only where the
+        // other lies inside it.
+        // A name of two or three characters is too like any other word part
+        // for that.
+        let ends: fn(char) -> bool = if token.chars().count() > 3 {
+            char::is_alphanumeric
+        } else {
+            continues
+        };
+        for span in found_between(text, token, ends) {
+            if !kept.iter().any(|k| k.0 <= span.0 && span.1 <= k.1)
                 && !cuts.iter().any(|c| overlaps(span, &(c.0, c.1)))
             {
                 cuts.push((span.0, span.1, mark));
@@ -295,6 +310,52 @@ pub fn export(
         &|chain, _, kind, body| shown(scope, chain, kind, body),
         standing,
     )
+}
+
+/// One project's ledger with the application's, for handing over as the
+/// project's record: of the application's chain, only what names the
+/// project's own workspace is shown, as in a workspace's export. Takes the
+/// vault and then the database, neither held by the caller.
+pub fn export_project_signed(
+    state: &AppState,
+    project_id: &str,
+    at_ms: i64,
+) -> Result<String, String> {
+    let chains = [ledger::project_chain(project_id), APP_CHAIN.to_string()];
+    for chain in &chains {
+        ledger_sign::checkpoint_logged(state, chain, "export");
+    }
+    let key = ledger_sign::signing_key(state);
+    let standing = ledger_sign::standing(state);
+    let conn = state
+        .db
+        .lock()
+        .map_err(|_| "the database could not be read".to_string())?;
+    let workspace: String = conn
+        .query_row(
+            "SELECT workspace_id FROM projects WHERE id = ?1",
+            [project_id],
+            |r| r.get(0),
+        )
+        .map_err(|_| "That project no longer exists.".to_string())?;
+    let scope = scope(&conn, &workspace)?;
+    let extra = json!({
+        "version": SHAPED_VERSION,
+        "scope": "project",
+        "containsDeviceOutput": true,
+        "deviceOutput": DEVICE_OUTPUT,
+        "redaction": REDACTION,
+    });
+    ledger_file::export_shaped(
+        &conn,
+        &chains,
+        at_ms,
+        key.as_ref().map_err(|e| e.because()),
+        extra,
+        &|chain, _, kind, body| shown(&scope, chain, kind, body),
+        &standing,
+    )
+    .map_err(|e| e.to_string())
 }
 
 /// [`export`] of a workspace by its id, each chain signed first where it
