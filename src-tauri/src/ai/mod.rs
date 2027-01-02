@@ -1950,7 +1950,8 @@ pub async fn ai_chat_send(
         ready,
         text,
         context,
-        drafted.unwrap_or(false),
+        // Not said is not known to be the engineer's own.
+        drafted.unwrap_or(true),
         false,
     )
     .await

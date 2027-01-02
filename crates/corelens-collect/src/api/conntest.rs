@@ -92,12 +92,15 @@ pub enum Gate {
 pub fn split_authority(authority: &str) -> (String, u16) {
     let a = authority.trim();
     if let Some(rest) = a.strip_prefix('[') {
+        // Only a port may follow: what a URL would read as the host after
+        // the brackets is not what stands in them.
         if let Some((h, tail)) = rest.split_once(']') {
-            let port = tail
-                .strip_prefix(':')
-                .and_then(|p| p.parse().ok())
-                .unwrap_or(443);
-            return (h.to_string(), port);
+            if tail.is_empty() {
+                return (h.to_string(), 443);
+            }
+            if let Some(port) = tail.strip_prefix(':').and_then(|p| p.parse().ok()) {
+                return (h.to_string(), port);
+            }
         }
     }
     match a.rsplit_once(':') {

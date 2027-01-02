@@ -26,6 +26,13 @@ Newest first.
 - **User names from ISE, and Meraki client names, are always masked for the
   AI**, a local model included. It finds a Meraki client by its whole name,
   MAC or IP address, no longer by a part of the name.
+- **A device reached through another one is held to its SSH host key in a
+  collection too**, as in a crawl. If the key is not the one remembered, the
+  login is not sent to it another way; clear the old key if the device was
+  replaced.
+- **Ask AI reads less from Windows servers on its own**: reads that name a
+  path in a roundabout way, another computer or another domain are proposed
+  to you instead.
 - **A project's ledger export** leaves out the content of the application's
   records about other workspaces. Their hashes stay, so the file verifies.
 

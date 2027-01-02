@@ -238,9 +238,23 @@ pub fn xr_action(first: &str) -> Option<&'static str> {
 /// only the statements that edit the candidate, and on IOS XR nothing that
 /// runs a command, leaves configuration mode, commits or discards.
 /// Whether the line has a `|` outside quotes: what follows one can write a
-/// file, on the device or elsewhere.
+/// file, on the device or elsewhere. A quote after a backslash is part of
+/// the text it stands in, and a text that is not closed runs on into the
+/// next line, where nothing could be told of it, so that is one too.
 pub fn piped(line: &str) -> bool {
-    line.split('"').step_by(2).any(|out| out.contains('|'))
+    let (mut quoted, mut chars) = (false, line.chars());
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' if quoted => {
+                chars.next();
+            }
+            '"' => quoted = !quoted,
+            '|' if !quoted => return true,
+            _ => {}
+        }
+    }
+    // And as one that gives a backslash no meaning would read it.
+    quoted || line.split('"').step_by(2).any(|out| out.contains('|'))
 }
 
 pub fn not_for_trial(platform: Platform, line: &str) -> Option<String> {
@@ -353,6 +367,20 @@ mod tests {
             "set interfaces ge-0/0/1 description \"a | b\""
         )
         .is_none());
+        for line in [
+            r#"set interfaces ge-0/0/1 description "a\"" | save /var/tmp/x"#,
+            r#"set interfaces ge-0/0/1 description "a\" | save /var/tmp/x"#,
+            r#"set interfaces ge-0/0/1 description "a"#,
+            r#"b" | save "/var/tmp/x"#,
+        ] {
+            assert!(not_for_trial(Platform::Junos, line).is_some(), "{line}");
+        }
+        for line in [
+            r#"set interfaces ge-0/0/1 description "the \"west\" wing""#,
+            r#"set interfaces ge-0/0/1 description "5\" cable""#,
+        ] {
+            assert!(not_for_trial(Platform::Junos, line).is_none(), "{line}");
+        }
     }
 
     fn admin() -> Admin {

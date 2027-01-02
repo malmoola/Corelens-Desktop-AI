@@ -727,6 +727,29 @@ pub async fn end_all(within: Duration) -> usize {
     left()
 }
 
+/// Whether `named` is an address of the device or its name as the project
+/// has it, in full; or the first part of that name, which the server
+/// completes with its own domain.
+fn is_called(device: &crate::mcp::project::Device, address: &str, named: &str) -> bool {
+    let named = named.trim_end_matches('.');
+    let own = [
+        device.label(),
+        device.field("hostname"),
+        device.field("dnsName"),
+    ];
+    named.eq_ignore_ascii_case(address)
+        || device.answers_at(named)
+        || own.iter().filter(|n| !n.is_empty()).any(|name| {
+            let name = name.trim().trim_end_matches('.');
+            name.eq_ignore_ascii_case(named)
+                || (!named.contains('.')
+                    && name
+                        .split('.')
+                        .next()
+                        .is_some_and(|first| first.eq_ignore_ascii_case(named)))
+        })
+}
+
 /// A read that has the server sign in to another computer takes the login
 /// there with it, so that computer has to be a device of the project.
 pub(crate) fn only_project_servers(
@@ -735,9 +758,17 @@ pub(crate) fn only_project_servers(
     command: &str,
 ) -> Result<(), String> {
     for named in reads::other_computers(command)? {
-        mcp::device_for(state, project_id, &named).map_err(|_| {
+        let (device, address) = mcp::device_for(state, project_id, &named).map_err(|_| {
             format!("it has the server sign in to {named:?}, which is not a device of this project")
         })?;
+        // The server looks the name up as it is written: one with another
+        // domain is another computer, whatever its first part is.
+        if !is_called(&device, &address, &named) {
+            return Err(format!(
+                "it has the server sign in to {named:?}, which is not how this project names that device: give it as {} or {address}",
+                device.label()
+            ));
+        }
     }
     Ok(())
 }

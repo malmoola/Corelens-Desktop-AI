@@ -1005,7 +1005,11 @@ async fn hop_through(
     options: &CrawlOptions,
     store: Arc<std::sync::Mutex<HostKeyStore>>,
     tx: &mpsc::Sender<SshProgress>,
-) -> Result<Session, SshError> {
+) -> Result<Session, Missed> {
+    let on_the_way = |error| Missed {
+        error: Box::new(error),
+        key_of_the_device: false,
+    };
     let mut device = Device::connect(
         &chain[0].address,
         run,
@@ -1013,7 +1017,8 @@ async fn hop_through(
         Arc::clone(&store),
         Some(tx.clone()),
     )
-    .await?;
+    .await
+    .map_err(on_the_way)?;
     // Each device in the chain issues the `ssh` to the one after it; the last
     // issues it to the target.
     let port = options.ssh.port;
@@ -1021,7 +1026,7 @@ async fn hop_through(
         .iter()
         .map(|link| (link.address.as_str(), run))
         .chain([(target, last)]);
-    for (issuer, (next, cred)) in chain.iter().zip(targets) {
+    for (at, (issuer, (next, cred))) in chain.iter().zip(targets).enumerate() {
         let landed = device
             .hop_typing(
                 issuer.command_to(&cred.username, next, port),
@@ -1031,7 +1036,12 @@ async fn hop_through(
                 &cred.password,
                 Some(tx),
             )
-            .await?;
+            .await
+            .map_err(|error| Missed {
+                key_of_the_device: at + 1 == chain.len()
+                    && matches!(error, SshError::HostKeyChanged(_)),
+                error: Box::new(error),
+            })?;
         if landed == crate::hop::HopPort::Usual {
             crate::say!(
                 crate::debuglog::Area::Crawl,
@@ -1041,6 +1051,15 @@ async fn hop_through(
         }
     }
     Ok(Session::Ssh(Box::new(device)))
+}
+
+/// Why a device was not reached through the ones before it.
+struct Missed {
+    error: Box<SshError>,
+    /// The device itself showed a key that is not the one remembered for
+    /// it, so no other way to it is tried: the login would go to whatever
+    /// showed the key.
+    key_of_the_device: bool,
 }
 
 /// Opens a telnet session with the crawl's timeouts.
@@ -3164,11 +3183,15 @@ async fn visit(
             let (way, last) = hop_logins(&run, &order);
             match hop_through(chain, address, way, last, options, Arc::clone(&store), &tx).await {
                 Ok(session) => Some((session, order[0])),
-                Err(e) => {
+                Err(Missed {
+                    error: e,
+                    key_of_the_device,
+                }) => {
+                    let e = *e;
                     if ssh_answered(address, &e) {
                         answered.store(true, std::sync::atomic::Ordering::Relaxed);
                     }
-                    if options.reach == ReachMode::ThroughParentThenDirect {
+                    if options.reach == ReachMode::ThroughParentThenDirect && !key_of_the_device {
                         if ask_server {
                             if let Some(server) = held_as_server(address, options, &answered).await
                             {

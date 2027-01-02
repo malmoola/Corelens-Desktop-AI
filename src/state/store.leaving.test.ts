@@ -88,6 +88,10 @@ describe('a question written for the assistant and not sent', () => {
   });
 
   it('brings back what it was to be about when nothing was written yet', async () => {
+    keepQuestion('p-a', { text: 'a question Corelens wrote', context: null, drafted: true });
+    expect(keptQuestion('p-a')?.drafted).toBe(true);
+    keepQuestion('p-a', { text: 'my own', context: null, drafted: false });
+    expect(keptQuestion('p-a')?.drafted).toBeUndefined();
     keepQuestion('p-a', { text: '', context: 'CORE-A-01' });
     await useStore.getState().closeProject();
     expect(useStore.getState().takeUnsentQuestion('p-a')).toBe('');

@@ -472,6 +472,26 @@ fn hidden_in(given: &[ApiStep], shown: &[ApiStep]) -> Option<usize> {
     })
 }
 
+/// Whether the host the change names is one the login may be sent to: an
+/// address or a name and nothing else, and for the cloud-delivered FMC one
+/// of Cisco's own.
+fn host_ok(p: &Proposal) -> Result<(), String> {
+    let Some(host) = p.host.as_deref().filter(|_| p.target.deploys()) else {
+        return Ok(());
+    };
+    let ok = match p.target {
+        ApiTarget::Cdfmc => corelens_collect::api::cdfmc_host(host).is_some(),
+        _ => corelens_collect::api::authority_ok(host),
+    };
+    if ok {
+        Ok(())
+    } else {
+        Err(format!(
+            "{host:?} is not an address or a host name of an FMC (with an optional :port)."
+        ))
+    }
+}
+
 fn check(p: &Proposal) -> Result<(), String> {
     shown_as_sent(p)?;
     if p.title.trim().is_empty() || p.why.trim().is_empty() {
@@ -483,6 +503,7 @@ fn check(p: &Proposal) -> Result<(), String> {
     if p.target.deploys() && p.host.as_deref().is_none_or(|h| h.trim().is_empty()) {
         return Err("An FMC change names the FMC's host.".into());
     }
+    host_ok(p)?;
     if p.steps.is_empty() || p.steps.len() > MAX_STEPS {
         return Err(format!("An API change has 1 to {MAX_STEPS} steps."));
     }
@@ -1277,6 +1298,7 @@ impl Session {
                     .host
                     .as_deref()
                     .ok_or("The change names no FMC.")?;
+                host_ok(&c.proposal)?;
                 let login = crate::vault_commands::api_credentials(state, cred)?;
                 let client = if c.proposal.target == ApiTarget::Cdfmc {
                     // A public site: one of Cisco's own hosts, its certificate

@@ -787,8 +787,37 @@ fn on_the_network(path: &str) -> Option<String> {
         let host = rest.trim_start_matches('/').split('/').next();
         host.unwrap_or("").to_string()
     };
-    if let Some(rest) = path.strip_prefix("/net/") {
-        return Some(named(rest));
+    // Where the steps up and down in it lead, as the system reads it.
+    let mut steps: Vec<&str> = Vec::new();
+    for step in path.split('/').filter(|s| !s.is_empty() && *s != ".") {
+        if step == ".." {
+            steps.pop();
+        } else {
+            steps.push(step);
+        }
+    }
+    // A path that is not from the root may still climb to it.
+    let on_a_drive = path.as_bytes().get(1) == Some(&b':');
+    let from_root = !path.starts_with("//")
+        && !on_a_drive
+        && (path.starts_with('/') || path.split('/').any(|step| step == ".."));
+    if from_root {
+        // Where a Mac has its data volume, whose folders are the root's own.
+        let at = match steps.as_slice() {
+            [s, v, d, rest @ ..]
+                if s.eq_ignore_ascii_case("system")
+                    && v.eq_ignore_ascii_case("volumes")
+                    && d.eq_ignore_ascii_case("data") =>
+            {
+                rest
+            }
+            all => all,
+        };
+        if let [net, host, ..] = at {
+            if net.eq_ignore_ascii_case("net") {
+                return Some((*host).to_string());
+            }
+        }
     }
     let rest = path
         .strip_prefix("//")
@@ -800,6 +829,17 @@ fn on_the_network(path: &str) -> Option<String> {
     else {
         return Some(named(rest));
     };
+    // In the system's own namespace a step up can leave the drive it begins
+    // on, for a share among others: such a path is never this computer's.
+    let climbs = |step: &str| !step.is_empty() && step.trim_end_matches(['.', ' ']).is_empty();
+    if device.split('/').any(climbs) {
+        let mut rest = device.split('/').filter(|s| !s.is_empty() && !climbs(s));
+        let host = match rest.clone().position(|s| s.eq_ignore_ascii_case("unc")) {
+            Some(at) => rest.nth(at + 1),
+            None => rest.next(),
+        };
+        return Some(host.unwrap_or(device).to_string());
+    }
     let bytes = device.as_bytes();
     // `\\?\C:\…`, a long path of this computer.
     if bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && &bytes[1..3] == b":/" {
@@ -1853,6 +1893,14 @@ mod link_tests {
             (r"\\.\UNC\192.0.2.9\share\a.pdf", "192.0.2.9"),
             (r"\\192.0.2.9@80\dav\a.pdf", "192.0.2.9@80"),
             ("/net/192.0.2.9/share/a.pdf", "192.0.2.9"),
+            (r"\\.\C:\..\UNC\192.0.2.9\share\a.pdf", "192.0.2.9"),
+            (r"\\?\C:\docs\..\..\UNC\192.0.2.9\share\a.pdf", "192.0.2.9"),
+            ("//?/C:/../UNC/192.0.2.9/share/a.pdf", "192.0.2.9"),
+            (r"\??\C:\.. \UNC\192.0.2.9\share\a.pdf", "192.0.2.9"),
+            ("/tmp/../net/192.0.2.9/share/a.pdf", "192.0.2.9"),
+            ("/./net/192.0.2.9/share/a.pdf", "192.0.2.9"),
+            ("/Net/192.0.2.9/share/a.pdf", "192.0.2.9"),
+            ("../../net/192.0.2.9/share/a.pdf", "192.0.2.9"),
         ] {
             for reveal in [false, true] {
                 assert_eq!(
@@ -1866,6 +1914,9 @@ mod link_tests {
             r"C:\docs\a.pdf",
             r"\\?\C:\docs\a.pdf",
             "/home/x/a.pdf",
+            "/home/x/../y/net/a.pdf",
+            r"C:\docs\..\net\a.pdf",
+            "net/plan/a.pdf",
             "a.pdf",
         ] {
             assert_eq!(on_the_network(path), None, "{path}");

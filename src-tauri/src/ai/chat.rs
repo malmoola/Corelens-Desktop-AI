@@ -259,13 +259,13 @@ pub const DRAFTED: &str = "[Drafted by Corelens] ";
 /// What of a stored question the engineer typed: nothing of one Corelens
 /// wrote, and not the line before a question that says what it is about.
 pub fn typed(text: &str) -> Option<&str> {
-    if text.starts_with(CARRY_ON) || text.starts_with(DRAFTED) {
-        return None;
-    }
-    if text.starts_with("[About: ") {
-        return text.split_once('\n').map(|(_, q)| q);
-    }
-    Some(text)
+    // What it is about stands before everything else, the mark included.
+    let text = if text.starts_with("[About: ") {
+        text.split_once('\n')?.1
+    } else {
+        text
+    };
+    (!text.starts_with(CARRY_ON) && !text.starts_with(DRAFTED)).then_some(text)
 }
 /// How many times one answer cut at its length limit is asked for the rest.
 pub const MAX_CONTINUATIONS: usize = 3;

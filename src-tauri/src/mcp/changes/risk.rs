@@ -136,7 +136,6 @@ const KEYWORDS: &[&str] = &[
     "scheduler schedule",
     "event-handler",
     "daemon",
-    "ip access-group",
     "ipv4 address",
     "interface range",
     "line vty",
@@ -148,6 +147,8 @@ const KEYWORDS: &[&str] = &[
     "ip http access-class",
     "ip access-list standard",
     "ip access-list extended",
+    // After the lists: `ip access st NAME` is one, and the first is taken.
+    "ip access-group",
     "ip address",
     "ip tacacs",
     "ip radius",
@@ -857,6 +858,33 @@ fn is_high(line: &str) -> bool {
         .any(|p| bare.starts_with(p))
 }
 
+/// An IOS XR line that opens an interface and configures it in one, as the
+/// line that opens it and the one inside it.
+fn in_two(line: &str) -> Option<(String, String)> {
+    let w = words(line);
+    let (first, mut rest) = w.split_first()?;
+    if first.len() < 2 || !"interface".starts_with(first.as_str()) {
+        return None;
+    }
+    if rest.len() > 1 && rest[0].len() >= 3 && "preconfigure".starts_with(rest[0].as_str()) {
+        rest = &rest[1..];
+    }
+    // `MgmtEth 0/RP0/CPU0/0` is one name.
+    let named = if rest.first()?.contains(|c: char| c.is_ascii_digit()) {
+        1
+    } else {
+        2
+    };
+    if rest.len() <= named {
+        return None;
+    }
+    let name = diff::full_interface(&rest[..named].concat()).to_ascii_lowercase();
+    Some((
+        format!("interface {name}"),
+        as_read(&rest[named..].join(" ")),
+    ))
+}
+
 /// The assessment of `commands` for one device.
 pub fn assess(platform: Platform, commands: &[String], path: &ManagementPath) -> Assessment {
     let mut hard_blocks = Vec::new();
@@ -929,6 +957,20 @@ pub fn assess(platform: Platform, commands: &[String], path: &ManagementPath) ->
                 risk: "This takes an interface down, away or off its address, and on this platform Corelens does not work out which interface carries the address it reaches the device on: it may be this one.".into(),
             });
             continue;
+        }
+        if platform == Platform::CiscoIosXr {
+            if let Some((opens, inside)) = in_two(typed) {
+                let risk = hard_reason(platform, None, &opens, path)
+                    .or_else(|| hard_reason(platform, Some(&opens), &inside, path));
+                if let Some(risk) = risk {
+                    open = Some(opens);
+                    hard_blocks.push(HardBlock {
+                        command: typed.to_string(),
+                        risk,
+                    });
+                    continue;
+                }
+            }
         }
         let line = read.as_str();
         let lower = line.to_ascii_lowercase();
@@ -1069,6 +1111,54 @@ mod tests {
         assert_eq!(p.interfaces, ["Vlan10"]);
         assert_eq!(p.vlans, ["10"]);
         assert_eq!(p.vty_acls, ["MGMT"]);
+    }
+
+    #[test]
+    fn a_shortened_access_list_is_not_read_as_an_access_group() {
+        for line in [
+            "ip access st MGMT",
+            "ip access MGMT",
+            "no ip access st MGMT",
+            "ip access-l MGMT",
+        ] {
+            let a = assess(Platform::CiscoIos, &cmds(&[line]), &path());
+            assert_eq!(a.hard_blocks.len(), 1, "{line}");
+        }
+        // Inside the list, its own lines are held as well.
+        let a = assess(
+            Platform::CiscoIos,
+            &cmds(&["ip access st MGMT", " permit any"]),
+            &path(),
+        );
+        assert_eq!(a.hard_blocks.len(), 2);
+        // On a port it is a binding still.
+        let a = assess(
+            Platform::CiscoIos,
+            &cmds(&["interface Gi1/0/24", " ip access-group IN in"]),
+            &path(),
+        );
+        assert!(a.hard_blocks.is_empty());
+        assert_ne!(a.class, Class::Low);
+    }
+
+    #[test]
+    fn an_interface_configured_on_its_own_line_is_judged_by_both_halves() {
+        for line in [
+            "interface MgmtEth0/RP0/CPU0/0 ipv4 address 198.51.100.9 255.255.255.0",
+            "int MgmtEth 0/RP0/CPU0/0 description x",
+            "interface preconfigure MgmtEth0/RP0/CPU0/0 description x",
+            "interface GigabitEthernet0/0/0/1 ipv4 address 192.0.2.10 255.255.255.0",
+        ] {
+            let a = assess(Platform::CiscoIosXr, &cmds(&[line]), &path());
+            assert_eq!(a.hard_blocks.len(), 1, "{line}");
+            assert_eq!(a.hard_blocks[0].command, line);
+        }
+        let a = assess(
+            Platform::CiscoIosXr,
+            &cmds(&["interface GigabitEthernet0/0/0/1 description LAB-PORT"]),
+            &path(),
+        );
+        assert!(a.hard_blocks.is_empty());
     }
 
     #[test]

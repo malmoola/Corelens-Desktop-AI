@@ -66,6 +66,11 @@ impl ApiClient {
     /// cloud host is a public site whatever the caller asked for: no kept
     /// fingerprint stands in for the check of its name and its authority.
     pub fn new(host: &str, policy: PinPolicy, timeout_s: u64) -> Result<ApiClient, ApiError> {
+        if !authority_ok(host) {
+            return Err(ApiError::Transport(
+                "that is not an address or a host name (with an optional :port)".into(),
+            ));
+        }
         let policy = if is_cisco_cloud(host) {
             PinPolicy::PublicCa
         } else {
@@ -104,6 +109,32 @@ impl ApiClient {
     pub fn seen(&self) -> Option<String> {
         self.pin.seen()
     }
+}
+
+/// Whether `authority` is a host and perhaps a port and nothing else, so
+/// that the host a certificate is checked for is the one connected to: a
+/// name or an IPv4 address, or an IPv6 address, in brackets or bare.
+pub fn authority_ok(authority: &str) -> bool {
+    let port_ok = |p: &str| p.parse::<u16>().is_ok_and(|p| p > 0);
+    if let Some(rest) = authority.strip_prefix('[') {
+        return rest.split_once(']').is_some_and(|(h, tail)| {
+            h.parse::<std::net::Ipv6Addr>().is_ok()
+                && (tail.is_empty() || tail.strip_prefix(':').is_some_and(port_ok))
+        });
+    }
+    if authority.parse::<std::net::Ipv6Addr>().is_ok() {
+        return true;
+    }
+    let (host, port) = match authority.split_once(':') {
+        Some((h, p)) => (h, Some(p)),
+        None => (authority, None),
+    };
+    !host.is_empty()
+        && host.len() <= 255
+        && host
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+        && port.is_none_or(port_ok)
 }
 
 /// The domains Cisco serves its cloud security managers from.

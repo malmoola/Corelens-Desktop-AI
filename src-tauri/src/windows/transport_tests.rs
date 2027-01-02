@@ -156,6 +156,11 @@ async fn a_read_signs_in_to_no_computer_outside_the_project() {
             .unwrap_err();
         assert!(said.contains("not a device of this project"), "{said}");
     }
+    // The name of a device of the project in another domain is not its.
+    let elsewhere =
+        json!({ "target": "SRV1", "command": "Get-ADUser jo -Server SRV1.other.example.net" });
+    let said = asked(&state, elsewhere).await.unwrap_err();
+    assert!(said.contains("sign in to"), "{said}");
     assert!(settled(&server).await.scripts.is_empty());
     let inside = json!({ "target": "SRV1", "command": "Get-ADUser jo -Server SRV1" });
     assert!(asked(&state, inside).await.is_ok());

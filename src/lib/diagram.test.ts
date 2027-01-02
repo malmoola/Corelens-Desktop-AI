@@ -1439,4 +1439,15 @@ describe('a colour that is not one', () => {
     expect(svg).not.toContain('<img');
     expect(svg).toContain('Gi1/0/1');
   });
+
+  it('nor into one drawn as a blueprint', () => {
+    const bad = '#"/><img src=x onerror=alert(1)>';
+    const svg = renderDiagramSvg({
+      meta, nodes: [device('n1', 0, 0), device('n2', 400, 0)],
+      edges: [{ ...link, data: { ...link.data!, colorMode: 'fixed', color: bad } } as TopoEdge],
+      nodeStatus: () => 'healthy', linkStatus: () => 'healthy', includeTitleBlock: true, nodeStyle: 'glyph',
+      theme: 'blueprint-classic', now: new Date(0),
+    });
+    expect(svg).not.toContain('<img');
+  });
 });

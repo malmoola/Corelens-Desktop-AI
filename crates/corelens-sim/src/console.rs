@@ -92,6 +92,8 @@ pub struct Console {
     /// The device an `ssh` typed here is asking the password for, and the
     /// user name it was given.
     hop_to: Option<(Arc<Device>, String)>,
+    /// The same, while the client asks about the device's host key.
+    hop_asks: Option<(Arc<Device>, String)>,
     /// The session on another device this one's `ssh` landed on: every
     /// byte goes to it until it ends.
     hop: Option<Box<Console>>,
@@ -240,6 +242,7 @@ impl Console {
             awaiting: None,
             neighbours: Arc::new(Vec::new()),
             hop_to: None,
+            hop_asks: None,
             hop: None,
             quirk: None,
             count: 0,
@@ -466,6 +469,13 @@ impl Console {
             };
             return format!("\r\n{refusal}\r\n\r\n{}", self.prompt()).into_bytes();
         }
+        if let Some(asked) = self.hop_asks.take() {
+            if line == "yes" {
+                self.hop_to = Some(asked);
+                return b"\r\nPassword: ".to_vec();
+            }
+            return format!("\r\nHost key verification failed.\r\n{}", self.prompt()).into_bytes();
+        }
         if let Some((device, user)) = self.hop_to.take() {
             // The password is not echoed, and is the far device's own login.
             if user == device.login.username && line == device.login.password {
@@ -512,6 +522,10 @@ impl Console {
         }
         if self.awaiting_enable || self.hop_to.is_some() {
             return format!("{echo}Password: ").into_bytes();
+        }
+        if let Some((device, _)) = &self.hop_asks {
+            let (host, key) = (&device.spec.address, device.spec.hop_key.as_deref());
+            return format!("{echo}The authenticity of host '{host}' can't be established.\r\nED25519 key fingerprint is {}.\r\nAre you sure you want to continue connecting (yes/no/[fingerprint])? ", key.unwrap_or_default()).into_bytes();
         }
         if self.awaiting.is_some() || self.quirk.is_some() {
             // A question waits on its own line, with no prompt after it.
@@ -652,7 +666,12 @@ impl Console {
             return "% Connection refused by remote host".into();
         }
         self.record(command, true);
-        self.hop_to = Some((device, user.to_string()));
+        let to = Some((Arc::clone(&device), user.to_string()));
+        if device.spec.hop_key.is_some() {
+            self.hop_asks = to;
+        } else {
+            self.hop_to = to;
+        }
         String::new()
     }
 
@@ -1187,6 +1206,7 @@ mod tests {
                 contexts: Vec::new(),
                 transport: Default::default(),
                 hop_port: None,
+                hop_key: None,
             },
             login: Login {
                 username: "u".into(),

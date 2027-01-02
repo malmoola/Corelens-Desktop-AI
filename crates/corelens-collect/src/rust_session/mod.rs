@@ -683,6 +683,10 @@ impl Link for Carrier {
     }
 }
 
+/// Set in an open reply of status `host_key` where the device asked for,
+/// reached from another's prompt, showed a key that is not the one kept.
+pub(crate) const FAR_KEY_REFUSED: &str = "far_key_refused";
+
 /// The field of an open's answer with each hop that found nothing on the
 /// port it named and went to 22 instead: the device it was typed on, the
 /// one it reached and that port.
@@ -2475,6 +2479,9 @@ pub struct RustSession {
     patience: Duration,
     /// How an SSH session asks whether the device is still there.
     keepalive: Keepalive,
+    /// The host keys a hop is held to, and where the ones met on a hop are
+    /// kept: the caller's own store, or one as old as this engine.
+    host_keys: Arc<Mutex<HostKeyStore>>,
 }
 
 impl RustSession {
@@ -2485,6 +2492,47 @@ impl RustSession {
             templates,
             patience: PATIENCE,
             keepalive: Keepalive::ENGINE,
+            host_keys: Arc::default(),
+        }
+    }
+
+    /// The same engine holding the devices it hops to, from another
+    /// device's prompt, to the keys in `host_keys`, where it keeps the ones
+    /// it meets on a hop for the first time.
+    pub fn with_host_keys(mut self, host_keys: Arc<Mutex<HostKeyStore>>) -> RustSession {
+        self.host_keys = host_keys;
+        self
+    }
+
+    /// What is remembered of `next` at `port`, for a hop to it from `via`:
+    /// its own key, and the one the client there was shown.
+    fn hop_keys(&self, next: &str, via: &str, port: u16) -> Vec<(String, String)> {
+        let Ok(kept) = self.host_keys.lock() else {
+            return Vec::new();
+        };
+        let from = hop_name(next, via);
+        // A hop that finds nothing on the run's port goes to 22.
+        [port, 22]
+            .into_iter()
+            .flat_map(|p| [(next, p), (from.as_str(), p)])
+            .filter_map(|(name, p)| Some((host_id(name, p), kept.known(name, p)?)))
+            .collect()
+    }
+
+    /// Keeps the keys a session met on its hops for the first time.
+    fn keep_hop_keys(&self, session: &Mutex<HostKeyStore>, hops: &[String]) {
+        let met = session
+            .lock()
+            .map(|mut s| s.take_newly_seen())
+            .unwrap_or_default();
+        let Ok(mut kept) = self.host_keys.lock() else {
+            return;
+        };
+        for (name, port, key) in met {
+            // One another session has kept since stays as it is.
+            if hops.contains(&name) && kept.known(&name, port).is_none() {
+                kept.remember(&name, port, &key);
+            }
         }
     }
 
@@ -2731,14 +2779,23 @@ impl RustSession {
                     username: auth.username.clone(),
                     ..credentials.clone()
                 };
-                let store = Arc::new(Mutex::new(HostKeyStore::from_pairs(
-                    first
-                        .known_host_key
-                        .as_ref()
-                        .map(|k| (host_id(&first.host, first.port), k.clone()))
-                        .into_iter()
-                        .chain(jump_key_pair(jump)),
-                )));
+                let store =
+                    Arc::new(Mutex::new(HostKeyStore::from_pairs(
+                        first
+                            .known_host_key
+                            .as_ref()
+                            .map(|k| (host_id(&first.host, first.port), k.clone()))
+                            .into_iter()
+                            .chain(jump_key_pair(jump))
+                            .chain(via.iter().zip(&nexts).flat_map(|(link, (next, on))| {
+                                self.hop_keys(next, &link.host, *on)
+                            })),
+                    )));
+                let hops: Vec<String> = via
+                    .iter()
+                    .zip(&nexts)
+                    .map(|(link, (next, _))| hop_name(next, &link.host))
+                    .collect();
                 let handshake = Handshake {
                     legacy,
                     patience,
@@ -2782,7 +2839,7 @@ impl RustSession {
                 };
                 let password = Secret::new(auth.password.clone());
                 let mut on_22: Vec<Value> = Vec::new();
-                for (link, (next, on)) in via.iter().zip(&nexts) {
+                for (at, (link, (next, on))) in via.iter().zip(&nexts).enumerate() {
                     let landed = device
                         .hop_from(
                             &from,
@@ -2796,9 +2853,11 @@ impl RustSession {
                     if matches!(landed, Ok(HopPort::Usual)) {
                         on_22.push(json!([link.host, next, on]));
                     }
+                    self.keep_hop_keys(&store, &hops);
                     if let Err(e) = landed {
                         close_link(device).await;
                         let status = match &e {
+                            SshError::HostKeyChanged(_) => "host_key",
                             SshError::Hop { reason, .. }
                                 if reason
                                     == corelens_discover::hop::HopError::Rejected.describe() =>
@@ -2816,7 +2875,12 @@ impl RustSession {
                             SshError::Hop { reason, .. } => reason,
                             e => e.to_string(),
                         };
-                        return answer(status, format!("through {}: {why}", link.host));
+                        let mut refused = answer(status, format!("through {}: {why}", link.host));
+                        // The device itself, and not one on the way to it.
+                        if status == "host_key" && at + 1 == via.len() {
+                            refused.extra.insert(FAR_KEY_REFUSED.into(), json!(true));
+                        }
+                        return refused;
                     }
                     from = device.prompt.text.clone();
                 }
@@ -3102,6 +3166,12 @@ impl CollectorSession for RustSession {
 
 /// The algorithms an SSH session agreed on, for the open reply: names
 /// only, and whether any is one of the older ones.
+/// What the key of `next`, as the client of `via` is shown it, is kept
+/// under: the name a hop itself keeps it by.
+fn hop_name(next: &str, via: &str) -> String {
+    format!("{next} via {via}")
+}
+
 /// The key remembered for the jump server `jump`, as the store holds one.
 fn jump_key_pair(jump: Option<&ViaHop>) -> Option<(String, String)> {
     let j = jump?;
@@ -3137,6 +3207,7 @@ fn note_algorithms(extra: &mut HashMap<String, Value>, device: &Device) {
 #[derive(Clone)]
 pub struct RustStart {
     templates: Arc<Engine>,
+    host_keys: Option<Arc<Mutex<HostKeyStore>>>,
 }
 
 impl RustStart {
@@ -3148,7 +3219,17 @@ impl RustStart {
     /// Over an engine already made, so the templates it has compiled are
     /// shared with whatever else holds it.
     pub fn with_engine(templates: Arc<Engine>) -> RustStart {
-        RustStart { templates }
+        RustStart {
+            templates,
+            host_keys: None,
+        }
+    }
+
+    /// Every engine it starts holds the devices it hops to to `host_keys`
+    /// ([`RustSession::with_host_keys`]).
+    pub fn with_host_keys(mut self, host_keys: Arc<Mutex<HostKeyStore>>) -> RustStart {
+        self.host_keys = Some(host_keys);
+        self
     }
 }
 
@@ -3156,7 +3237,11 @@ impl StartSession for RustStart {
     type Session = RustSession;
 
     async fn start(&self) -> Result<RustSession, String> {
-        Ok(RustSession::new(Arc::clone(&self.templates)))
+        let session = RustSession::new(Arc::clone(&self.templates));
+        Ok(match &self.host_keys {
+            Some(keys) => session.with_host_keys(Arc::clone(keys)),
+            None => session,
+        })
     }
 }
 

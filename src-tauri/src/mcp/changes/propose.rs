@@ -134,7 +134,7 @@ pub fn normalise(platform: Platform, commands: &[String]) -> Result<Vec<String>,
                 return Err(format!("`{}` is not a configuration line: it reads, and a read in configuration mode can be written to a file. Use run_show_command.", show::shown(line.trim())));
             }
             if platform == Platform::Junos && platform::typed::piped(line) {
-                return Err(format!("`{}` was refused: what follows a `|` can write a file. Put a value that holds one in quotes.", show::shown(line.trim())));
+                return Err(format!("`{}` was refused: what follows a `|` can write a file. Put a value that holds one in quotes, and close every quote.", show::shown(line.trim())));
             }
             if let Some(why) = lines::refused(platform, line) {
                 return Err(format!(
