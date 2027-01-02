@@ -1097,7 +1097,7 @@ dependencies = [
 
 [[package]]
 name = "corelens-advisories"
-version = "2.36.1"
+version = "2.36.2"
 dependencies = [
  "corelens-diagnose",
  "corelens-wire",
@@ -1154,7 +1154,7 @@ dependencies = [
 
 [[package]]
 name = "corelens-desktop-ai"
-version = "2.36.1"
+version = "2.36.2"
 dependencies = [
  "arboard",
  "backtrace",
